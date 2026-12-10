@@ -393,4 +393,21 @@ theorem week44_within_annual_avg_passes :
     (Specs.BOE_A_2015_11430.Art6_34.agreementViolations over).length == 1 := by
   native_decide
 
+-- Regression for Art. 6.4 risk assessment: under-16 spectacle requires explicit .confirmedNoRisk.
+theorem under16_spectacle_requires_explicit_no_risk :
+    let base : Specs.BOE_A_2015_11430.Art6_34.WorkAgreement := {
+      workerAge := 14, isPublicSpectacle := true, hasWrittenLaborAuth := true,
+      healthOrTrainingRisk := .unknown, isNightWork := false, overtimeHoursYear := 0,
+      annualAvgWeeklyMinutes := 1800, dailyMinutes := 420, hasCollectiveDailyExemption := false,
+      restBetweenShiftsMinutes := 720, continuousShiftMinutes := 240, breakMinutes := 30
+    }
+    let withRisk := { base with healthOrTrainingRisk := .confirmedRisk }
+    let confirmedSafe := { base with healthOrTrainingRisk := .confirmedNoRisk }
+    !Specs.BOE_A_2015_11430.Art6_34.isLawfulAgreement base &&
+    !Specs.BOE_A_2015_11430.Art6_34.isLawfulAgreement withRisk &&
+    Specs.BOE_A_2015_11430.Art6_34.isLawfulAgreement confirmedSafe &&
+    !(Specs.BOE_A_2015_11430.Art6_34.agreementViolations base).isEmpty &&
+    (Specs.BOE_A_2015_11430.Art6_34.agreementViolations confirmedSafe).isEmpty := by
+  native_decide
+
 end LegalizeEs.Examples

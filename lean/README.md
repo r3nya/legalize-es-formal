@@ -48,7 +48,7 @@ Compute Estatuto de los Trabajadores Art. 56 + DT 11 severance (`despido improce
 lake exe legalize-et severance --pre-months 240 --post-months 60 --daily-cents 10000
 ```
 
-Validate a labor agreement against checked ET Art. 6 and Art. 34 constraints (`--annual-avg-weekly-minutes` uses the annual average in minutes, max `2400`):
+Validate a labor agreement against checked ET Art. 6 and Art. 34 constraints (`--annual-avg-weekly-minutes` uses the annual average in minutes, max `2400`; under-16 spectacles under Art. 6.4 require explicit `--no-risk`):
 
 ```sh
 lake exe legalize-et contract --age 17 --annual-avg-weekly-minutes 2100 --daily-minutes 420 --rest-minutes 720 --continuous-minutes 300 --break-minutes 30

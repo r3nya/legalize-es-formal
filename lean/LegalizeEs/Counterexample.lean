@@ -63,10 +63,15 @@ private def genAgreement (i : Nat) : WorkAgreement :=
   let s3 := lcgNext s2
   let s4 := lcgNext s3
   let age := 14 + (s1 % 10).toNat
+  let riskVal : RiskAssessment :=
+    match (s2 % 3).toNat with
+    | 0 => .unknown
+    | 1 => .confirmedNoRisk
+    | _ => .confirmedRisk
   { workerAge := age
     isPublicSpectacle := (s2 % 4 == 0)
     hasWrittenLaborAuth := (s2 % 3 == 0)
-    noHealthOrTrainingRisk := (s2 % 5 != 0)
+    healthOrTrainingRisk := riskVal
     isNightWork := (s3 % 4 == 0)
     overtimeHoursYear := (s3 % 3).toNat * 10
     annualAvgWeeklyMinutes := 2100 + (s4 % 600).toNat

@@ -19,7 +19,7 @@ private structure ContractOpts where
   overtime : Nat := 0
   isSpectacle : Bool := false
   hasWrittenAuth : Bool := false
-  hasRisk : Bool := false
+  risk : RiskAssessment := .unknown
   isNight : Bool := false
   hasCollectiveExemption : Bool := false
 
@@ -56,7 +56,12 @@ private def parseContractArgs (args : List String) : Except String ContractOpts 
     | "--overtime" :: v :: rest => do go { opts with overtime := ← parseNatArg "--overtime" v } rest
     | "--spectacle" :: rest => go { opts with isSpectacle := true } rest
     | "--written-auth" :: rest => go { opts with hasWrittenAuth := true } rest
-    | "--risk" :: rest => go { opts with hasRisk := true } rest
+    | "--no-risk" :: rest =>
+      if opts.risk == .confirmedRisk then .error "Conflicting options: --risk and --no-risk"
+      else go { opts with risk := .confirmedNoRisk } rest
+    | "--risk" :: rest =>
+      if opts.risk == .confirmedNoRisk then .error "Conflicting options: --risk and --no-risk"
+      else go { opts with risk := .confirmedRisk } rest
     | "--night" :: rest => go { opts with isNight := true } rest
     | "--collective-exemption" :: rest => go { opts with hasCollectiveExemption := true } rest
     | [k] =>
@@ -72,7 +77,7 @@ private def parseContractArgs (args : List String) : Except String ContractOpts 
 private def usage : String :=
   "Usage:\n" ++
   "  legalize-et severance [--pre-months N] [--post-months N] [--daily-cents N]\n" ++
-  "  legalize-et contract [--age N] [--annual-avg-weekly-minutes N] [--daily-minutes N] [--rest-minutes N] [--continuous-minutes N] [--break-minutes N] [--overtime N] [--spectacle] [--written-auth] [--risk] [--night] [--collective-exemption]\n" ++
+  "  legalize-et contract [--age N] [--annual-avg-weekly-minutes N] [--daily-minutes N] [--rest-minutes N] [--continuous-minutes N] [--break-minutes N] [--overtime N] [--spectacle] [--written-auth] [--no-risk | --risk] [--night] [--collective-exemption]\n" ++
   "  legalize-et audit"
 
 def main (args : List String) : IO UInt32 := do
@@ -100,7 +105,7 @@ def main (args : List String) : IO UInt32 := do
         workerAge := o.age
         isPublicSpectacle := o.isSpectacle
         hasWrittenLaborAuth := o.hasWrittenAuth
-        noHealthOrTrainingRisk := !o.hasRisk
+        healthOrTrainingRisk := o.risk
         isNightWork := o.isNight
         overtimeHoursYear := o.overtime
         annualAvgWeeklyMinutes := o.annualAvgWeeklyMinutes

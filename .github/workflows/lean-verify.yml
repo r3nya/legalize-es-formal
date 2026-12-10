@@ -52,6 +52,28 @@ jobs:
         working-directory: lean
         run: lake exe legalize-et audit
 
+      - name: Verify legalize-et CLI exit codes
+        working-directory: lean
+        run: |
+          expect_exit() {
+            expected="$1"
+            shift
+            set +e
+            "$@"
+            rc=$?
+            set -e
+            if [ "$rc" -ne "$expected" ]; then
+              echo "Expected exit $expected for '$*', got $rc"
+              exit 1
+            fi
+          }
+          expect_exit 0 ./.lake/build/bin/legalize-et contract --annual-avg-weekly-minutes 2400 --daily-minutes 528
+          expect_exit 1 ./.lake/build/bin/legalize-et contract --annual-avg-weekly-minutes 2401 --daily-minutes 528
+          expect_exit 2 ./.lake/build/bin/legalize-et contract --agge 14
+          expect_exit 1 ./.lake/build/bin/legalize-et contract --age 14 --spectacle --written-auth --annual-avg-weekly-minutes 1800 --daily-minutes 420 --continuous-minutes 240 --break-minutes 30
+          expect_exit 0 ./.lake/build/bin/legalize-et contract --age 14 --spectacle --written-auth --no-risk --annual-avg-weekly-minutes 1800 --daily-minutes 420 --continuous-minutes 240 --break-minutes 30
+          expect_exit 2 ./.lake/build/bin/legalize-et contract --age 14 --spectacle --written-auth --risk --no-risk
+
       - name: Generate es/70 JSON diagnostic report
         working-directory: lean
         run: |

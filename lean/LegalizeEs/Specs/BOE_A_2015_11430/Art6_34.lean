@@ -15,12 +15,19 @@ def anchors : List SpecAnchor := [
     expectedSha := "ead4737125d53bcf0c8cf10ac67536c78d9c4e2418682deff5947f3240d20714" }
 ]
 
+-- Explicit three-valued assessment so missing data never silently counts as confirmed safety.
+inductive RiskAssessment where
+  | unknown
+  | confirmedNoRisk
+  | confirmedRisk
+  deriving Repr, BEq, DecidableEq
+
 -- Statutory labor parameters governed by ET Arts. 6 and 34 (annual average expressed in minutes).
 structure WorkAgreement where
   workerAge : Nat
   isPublicSpectacle : Bool
   hasWrittenLaborAuth : Bool
-  noHealthOrTrainingRisk : Bool
+  healthOrTrainingRisk : RiskAssessment
   isNightWork : Bool
   overtimeHoursYear : Nat
   annualAvgWeeklyMinutes : Nat
@@ -31,10 +38,10 @@ structure WorkAgreement where
   breakMinutes : Nat
   deriving Repr, BEq, DecidableEq
 
--- Art. 6.1 and 6.4 ET: minimum age 16, unless authorized public spectacle without risk.
+-- Art. 6.1 and 6.4 ET: minimum age 16, unless authorized public spectacle with confirmed absence of risk.
 def LawfulAge (a : WorkAgreement) : Prop :=
   a.workerAge ≥ 16 ∨
-    (a.isPublicSpectacle = true ∧ a.hasWrittenLaborAuth = true ∧ a.noHealthOrTrainingRisk = true)
+    (a.isPublicSpectacle = true ∧ a.hasWrittenLaborAuth = true ∧ a.healthOrTrainingRisk = .confirmedNoRisk)
 
 -- Art. 6.2 and 6.3 ET: minors (< 18) cannot work night shifts or overtime.
 def LawfulNightAndOvertime (a : WorkAgreement) : Prop :=
@@ -57,7 +64,7 @@ def LawfulAgreement (a : WorkAgreement) : Prop :=
 
 def isLawfulAge (a : WorkAgreement) : Bool :=
   decide (a.workerAge ≥ 16) ||
-    (a.isPublicSpectacle && a.hasWrittenLaborAuth && a.noHealthOrTrainingRisk)
+    (a.isPublicSpectacle && a.hasWrittenLaborAuth && decide (a.healthOrTrainingRisk = .confirmedNoRisk))
 
 def isLawfulNightAndOvertime (a : WorkAgreement) : Bool :=
   !(decide (a.workerAge < 18)) || (!a.isNightWork && a.overtimeHoursYear == 0)
@@ -76,7 +83,14 @@ def isLawfulAgreement (a : WorkAgreement) : Bool :=
   isLawfulAge a && isLawfulNightAndOvertime a && isLawfulWorkingTime a && isLawfulBreak a
 
 def agreementViolations (a : WorkAgreement) : List String :=
-  let v1 := if isLawfulAge a then [] else ["ET art. 6.1/6.4: minimum age 16 without valid spectacle authorization"]
+  let v1 :=
+    if isLawfulAge a then []
+    else if a.isPublicSpectacle && a.hasWrittenLaborAuth && a.healthOrTrainingRisk == .unknown then
+      ["ET art. 6.4: absence of health or training risk not confirmed (--no-risk required)"]
+    else if a.isPublicSpectacle && a.hasWrittenLaborAuth && a.healthOrTrainingRisk == .confirmedRisk then
+      ["ET art. 6.4: spectacle poses confirmed risk to health or training"]
+    else
+      ["ET art. 6.1/6.4: minimum age 16 without valid spectacle authorization"]
   let v2 := if !(decide (a.workerAge < 18) && a.isNightWork) then [] else ["ET art. 6.2: night work forbidden for workers under 18"]
   let v3 := if !(decide (a.workerAge < 18) && a.overtimeHoursYear > 0) then [] else ["ET art. 6.3: overtime forbidden for workers under 18"]
   let v4 := if decide (a.annualAvgWeeklyMinutes ≤ 2400) then [] else ["ET art. 34.1: annual average ordinary weekly working time exceeds 2400 minutes (40h)"]
@@ -161,7 +175,7 @@ theorem minor_daily_cap_8h (c : ValidContract) (hMinor : c.agreement.workerAge <
 theorem under16_requires_spectacle_auth (c : ValidContract) (hAge : c.agreement.workerAge < 16) :
     c.agreement.isPublicSpectacle = true ∧
     c.agreement.hasWrittenLaborAuth = true ∧
-    c.agreement.noHealthOrTrainingRisk = true := by
+    c.agreement.healthOrTrainingRisk = .confirmedNoRisk := by
   rcases c.lawful.1 with h16 | hSpec
   · omega
   · exact hSpec
@@ -175,7 +189,7 @@ def standardAdultContract : ValidContract := {
     workerAge := 30
     isPublicSpectacle := false
     hasWrittenLaborAuth := false
-    noHealthOrTrainingRisk := true
+    healthOrTrainingRisk := .unknown
     isNightWork := false
     overtimeHoursYear := 20
     annualAvgWeeklyMinutes := 2400
@@ -195,7 +209,7 @@ def standardMinorContract : ValidContract := {
     workerAge := 17
     isPublicSpectacle := false
     hasWrittenLaborAuth := false
-    noHealthOrTrainingRisk := true
+    healthOrTrainingRisk := .unknown
     isNightWork := false
     overtimeHoursYear := 0
     annualAvgWeeklyMinutes := 2100
@@ -216,7 +230,7 @@ def week44WithinAnnualAvgContract : ValidContract := {
     workerAge := 30
     isPublicSpectacle := false
     hasWrittenLaborAuth := false
-    noHealthOrTrainingRisk := true
+    healthOrTrainingRisk := .unknown
     isNightWork := false
     overtimeHoursYear := 0
     annualAvgWeeklyMinutes := 2400
