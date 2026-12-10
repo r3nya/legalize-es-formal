@@ -1,0 +1,86 @@
+name: Lean Formal Verification
+
+on:
+  push:
+    branches: [main, "feat/**"]
+    paths:
+      - "lean/**"
+      - ".github/workflows/lean-verify.yml"
+      - "es/70/BOE-A-2015-11430.md"
+      - "es/1d/BOE-A-2011-15936.md"
+      - "es/bb/BOE-A-1978-31229.md"
+  pull_request:
+    paths:
+      - "lean/**"
+      - ".github/workflows/lean-verify.yml"
+      - "es/70/BOE-A-2015-11430.md"
+      - "es/1d/BOE-A-2011-15936.md"
+      - "es/bb/BOE-A-1978-31229.md"
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install elan and Lean toolchain
+        run: |
+          curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain "$(cat lean/lean-toolchain)"
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Verify zero sorry in Lean sources
+        run: |
+          if grep -rn '\bsorry\b' lean/LegalizeEs/; then
+            echo "Found sorry in Lean sources"
+            exit 1
+          fi
+
+      - name: Build Lean library, proofs, and executables
+        working-directory: lean
+        run: lake build
+
+      - name: Verify SpecAnchor hashes against Markdown statutes
+        working-directory: lean
+        run: lake exe legalize-check --check-specs
+
+      - name: Verify cross-law cluster (ET + LRJS + Constitución)
+        working-directory: lean
+        run: lake exe legalize-check BOE-A-2015-11430 BOE-A-2011-15936 BOE-A-1978-31229
+
+      - name: Run counterexample audit suite
+        working-directory: lean
+        run: lake exe legalize-et audit
+
+      - name: Verify legalize-et CLI exit codes
+        working-directory: lean
+        run: |
+          expect_exit() {
+            expected="$1"
+            shift
+            set +e
+            "$@"
+            rc=$?
+            set -e
+            if [ "$rc" -ne "$expected" ]; then
+              echo "Expected exit $expected for '$*', got $rc"
+              exit 1
+            fi
+          }
+          expect_exit 0 ./.lake/build/bin/legalize-et contract --annual-avg-weekly-minutes 2400 --daily-minutes 528
+          expect_exit 1 ./.lake/build/bin/legalize-et contract --annual-avg-weekly-minutes 2401 --daily-minutes 528
+          expect_exit 2 ./.lake/build/bin/legalize-et contract --agge 14
+          expect_exit 1 ./.lake/build/bin/legalize-et contract --age 14 --spectacle --written-auth --annual-avg-weekly-minutes 1800 --daily-minutes 420 --continuous-minutes 240 --break-minutes 30
+          expect_exit 0 ./.lake/build/bin/legalize-et contract --age 14 --spectacle --written-auth --no-risk --annual-avg-weekly-minutes 1800 --daily-minutes 420 --continuous-minutes 240 --break-minutes 30
+          expect_exit 2 ./.lake/build/bin/legalize-et contract --age 14 --spectacle --written-auth --risk --no-risk
+
+      - name: Generate es/70 JSON diagnostic report
+        working-directory: lean
+        run: |
+          lake exe legalize-check --format json --dir ../es/70 > es70-report.json || true
+          python3 -m json.tool es70-report.json > /dev/null
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: es70-report
+          path: lean/es70-report.json
