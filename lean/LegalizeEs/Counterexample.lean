@@ -69,7 +69,7 @@ private def genAgreement (i : Nat) : WorkAgreement :=
     noHealthOrTrainingRisk := (s2 % 5 != 0)
     isNightWork := (s3 % 4 == 0)
     overtimeHoursYear := (s3 % 3).toNat * 10
-    weeklyHours := 35 + (s4 % 12).toNat
+    annualAvgWeeklyMinutes := 2100 + (s4 % 600).toNat
     dailyMinutes := 360 + (s4 % 240).toNat
     hasCollectiveDailyExemption := (s4 % 2 == 0)
     restBetweenShiftsMinutes := 660 + (s1 % 180).toNat

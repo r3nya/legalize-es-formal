@@ -6,10 +6,16 @@ on:
     paths:
       - "lean/**"
       - ".github/workflows/lean-verify.yml"
+      - "es/70/BOE-A-2015-11430.md"
+      - "es/1d/BOE-A-2011-15936.md"
+      - "es/bb/BOE-A-1978-31229.md"
   pull_request:
     paths:
       - "lean/**"
       - ".github/workflows/lean-verify.yml"
+      - "es/70/BOE-A-2015-11430.md"
+      - "es/1d/BOE-A-2011-15936.md"
+      - "es/bb/BOE-A-1978-31229.md"
   workflow_dispatch:
 
 jobs:

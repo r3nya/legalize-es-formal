@@ -15,7 +15,7 @@ def anchors : List SpecAnchor := [
     expectedSha := "ead4737125d53bcf0c8cf10ac67536c78d9c4e2418682deff5947f3240d20714" }
 ]
 
--- Statutory labor parameters governed by ET Arts. 6 and 34.
+-- Statutory labor parameters governed by ET Arts. 6 and 34 (annual average expressed in minutes).
 structure WorkAgreement where
   workerAge : Nat
   isPublicSpectacle : Bool
@@ -23,7 +23,7 @@ structure WorkAgreement where
   noHealthOrTrainingRisk : Bool
   isNightWork : Bool
   overtimeHoursYear : Nat
-  weeklyHours : Nat
+  annualAvgWeeklyMinutes : Nat
   dailyMinutes : Nat
   hasCollectiveDailyExemption : Bool
   restBetweenShiftsMinutes : Nat
@@ -40,9 +40,9 @@ def LawfulAge (a : WorkAgreement) : Prop :=
 def LawfulNightAndOvertime (a : WorkAgreement) : Prop :=
   a.workerAge < 18 → (a.isNightWork = false ∧ a.overtimeHoursYear = 0)
 
--- Art. 34.1 and 34.3 ET: 40h/week, 12h rest between shifts, 8h/day for minors, 9h/day general unless collective agreement.
+-- Art. 34.1 and 34.3 ET: 40h/week (2400 min) annual average, 12h rest, 8h/day minors, 9h/day general.
 def LawfulWorkingTime (a : WorkAgreement) : Prop :=
-  a.weeklyHours ≤ 40 ∧
+  a.annualAvgWeeklyMinutes ≤ 40 * 60 ∧
   a.restBetweenShiftsMinutes ≥ 12 * 60 ∧
   (if a.workerAge < 18 then a.dailyMinutes ≤ 8 * 60
    else a.dailyMinutes ≤ 9 * 60 ∨ a.hasCollectiveDailyExemption = true)
@@ -63,7 +63,7 @@ def isLawfulNightAndOvertime (a : WorkAgreement) : Bool :=
   !(decide (a.workerAge < 18)) || (!a.isNightWork && a.overtimeHoursYear == 0)
 
 def isLawfulWorkingTime (a : WorkAgreement) : Bool :=
-  decide (a.weeklyHours ≤ 40) &&
+  decide (a.annualAvgWeeklyMinutes ≤ 40 * 60) &&
   decide (a.restBetweenShiftsMinutes ≥ 12 * 60) &&
   (if a.workerAge < 18 then decide (a.dailyMinutes ≤ 8 * 60)
    else decide (a.dailyMinutes ≤ 9 * 60) || a.hasCollectiveDailyExemption)
@@ -79,7 +79,7 @@ def agreementViolations (a : WorkAgreement) : List String :=
   let v1 := if isLawfulAge a then [] else ["ET art. 6.1/6.4: minimum age 16 without valid spectacle authorization"]
   let v2 := if !(decide (a.workerAge < 18) && a.isNightWork) then [] else ["ET art. 6.2: night work forbidden for workers under 18"]
   let v3 := if !(decide (a.workerAge < 18) && a.overtimeHoursYear > 0) then [] else ["ET art. 6.3: overtime forbidden for workers under 18"]
-  let v4 := if decide (a.weeklyHours ≤ 40) then [] else ["ET art. 34.1: weekly hours exceed 40"]
+  let v4 := if decide (a.annualAvgWeeklyMinutes ≤ 2400) then [] else ["ET art. 34.1: annual average ordinary weekly working time exceeds 2400 minutes (40h)"]
   let v5 := if decide (a.restBetweenShiftsMinutes ≥ 720) then [] else ["ET art. 34.3: rest between shifts below 12 hours"]
   let v6 :=
     if a.workerAge < 18 then
@@ -178,7 +178,7 @@ def standardAdultContract : ValidContract := {
     noHealthOrTrainingRisk := true
     isNightWork := false
     overtimeHoursYear := 20
-    weeklyHours := 40
+    annualAvgWeeklyMinutes := 2400
     dailyMinutes := 480
     hasCollectiveDailyExemption := false
     restBetweenShiftsMinutes := 720
@@ -198,11 +198,32 @@ def standardMinorContract : ValidContract := {
     noHealthOrTrainingRisk := true
     isNightWork := false
     overtimeHoursYear := 0
-    weeklyHours := 35
+    annualAvgWeeklyMinutes := 2100
     dailyMinutes := 420
     hasCollectiveDailyExemption := false
     restBetweenShiftsMinutes := 720
     continuousShiftMinutes := 300
+    breakMinutes := 30
+  }
+  lawful := by
+    rw [← isLawfulAgreement_iff]
+    native_decide
+}
+
+-- Witness showing a 44h single week (528 min/day x 5d) with 40h (2400 min) annual average is lawful.
+def week44WithinAnnualAvgContract : ValidContract := {
+  agreement := {
+    workerAge := 30
+    isPublicSpectacle := false
+    hasWrittenLaborAuth := false
+    noHealthOrTrainingRisk := true
+    isNightWork := false
+    overtimeHoursYear := 0
+    annualAvgWeeklyMinutes := 2400
+    dailyMinutes := 528
+    hasCollectiveDailyExemption := false
+    restBetweenShiftsMinutes := 720
+    continuousShiftMinutes := 528
     breakMinutes := 30
   }
   lawful := by

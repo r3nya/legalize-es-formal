@@ -4,6 +4,7 @@ open LegalizeEs
 open LegalizeEs.Parser
 open LegalizeEs.SpecAnchor
 open LegalizeEs.Examples
+open LegalizeEs.Specs (allSpecAnchors)
 open LegalizeEs.Specs.BOE_A_2015_11430
 
 private inductive OutputFormat where
@@ -124,9 +125,6 @@ private def failStartup (fmt : OutputFormat) (msg : String) : IO UInt32 := do
   else
     IO.eprintln s!"Error: {msg}"
   return 2
-
-private def allSpecAnchors : List SpecAnchor :=
-  Art6_34.anchors ++ Art56_DT11.anchors
 
 private def runCheckSpecs (fmt : OutputFormat) (repoRoot : System.FilePath) : IO UInt32 := do
   let mut statuses : List AnchorStatus := []

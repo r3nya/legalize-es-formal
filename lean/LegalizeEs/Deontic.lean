@@ -107,10 +107,14 @@ def resolveDeontic {F A : Type} [BEq A] (rules : List (DeonticRule F A)) (f : F)
   let top := maximalRules active
   match top with
   | [] => .unregulated
-  | r :: _ =>
+  | r :: rs =>
     match hasConflictingPair top with
     | some (r1, r2) => .conflict r1.id r2.id r1.modality r2.modality
-    | none => .decided (combineConsistentModalities (top.map (·.modality))) r.id
+    | none =>
+      let finalMod := combineConsistentModalities (top.map (·.modality))
+      -- Cite a rule whose modality matches the resolved outcome (e.g. obligatory over permitted).
+      let winnerId := ((r :: rs).find? (·.modality == finalMod)).map (·.id) |>.getD r.id
+      .decided finalMod winnerId
 
 theorem override_defeats_base {F A : Type} [BEq A]
     (rules : List (DeonticRule F A)) (f : F) (a : A)

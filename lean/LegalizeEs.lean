@@ -7,5 +7,6 @@ import LegalizeEs.Deontic
 import LegalizeEs.Specs.BOE_A_2015_11430.Art6_34
 import LegalizeEs.Specs.BOE_A_2015_11430.Art56_DT11
 import LegalizeEs.Specs.BOE_A_2015_11430.LaborDeontics
+import LegalizeEs.Specs.Registry
 import LegalizeEs.Counterexample
 import LegalizeEs.Examples.EstatutoTrabajadores

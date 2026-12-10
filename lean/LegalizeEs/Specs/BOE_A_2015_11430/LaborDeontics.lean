@@ -1,8 +1,21 @@
 import LegalizeEs.Deontic
+import LegalizeEs.SpecAnchor
 
 namespace LegalizeEs.Specs.BOE_A_2015_11430.LaborDeontics
 
 open LegalizeEs.Deontic
+open LegalizeEs.SpecAnchor
+
+def anchors : List SpecAnchor := [
+  { specName := "LaborDeontics (Art. 3: Fuentes de la relación laboral)"
+    actId := "BOE-A-2015-11430"
+    articleId := "art-3"
+    expectedSha := "6e5f49ad23146aae3472c1d49571603af39154924473362a007d45f4208fd13e" },
+  { specName := "LaborDeontics (Art. 35: Horas extraordinarias)"
+    actId := "BOE-A-2015-11430"
+    articleId := "art-35"
+    expectedSha := "60a7e071c3e6b5e0876f554aed8c389a3d5f46b5f11bf988bd68137c6e4493d9" }
+]
 
 structure WorkerCase where
   age : Nat
@@ -37,16 +50,6 @@ def etLaborRules : List (DeonticRule WorkerCase LaborAction) := [
     applies := fun w => decide (w.age < 16) && w.isAuthorizedSpectacle
     action := .performWork
     modality := .permitted },
-  { id := "ET-art-7"
-    sourceAct := "BOE-A-2015-11430"
-    sourceArticle := "art-7"
-    rank := .realDecretoLegislativo
-    scope := .stateExclusive
-    effectiveDate := "2015-11-13"
-    specificity := 10
-    applies := fun w => decide (w.age ≥ 16)
-    action := .performWork
-    modality := .permitted },
   { id := "ET-art-6.3"
     sourceAct := "BOE-A-2015-11430"
     sourceArticle := "art-6"
@@ -78,6 +81,12 @@ theorem under16_ordinary_work_forbidden :
 theorem under16_authorized_spectacle_permitted :
     resolveDeontic etLaborRules { age := 14, isAuthorizedSpectacle := true, voluntaryAgreement := false } .performWork =
       .decided .permitted "ET-art-6.4" := by
+  native_decide
+
+-- Art. 6 governs under-16 prohibitions/exceptions; Art. 7 contracting capacity is outside WorkerCase.
+theorem age17_work_unregulated_by_art6_alone :
+    resolveDeontic etLaborRules { age := 17, isAuthorizedSpectacle := false, voluntaryAgreement := false } .performWork =
+      .unregulated := by
   native_decide
 
 theorem minor_overtime_forbidden :
@@ -121,7 +130,7 @@ theorem autonomous_override_blocked_by_art149_1_7 :
 -- Art. 3.3 ET (norma más favorable): collective agreement cannot worsen statutory floors.
 structure ConvenioTerms where
   name : String
-  maxWeeklyHours : Nat
+  maxAnnualAvgWeeklyMinutes : Nat
   minRestBetweenShiftsMinutes : Nat
   minorMaxDailyMinutes : Nat
   minAdultBreakMinutes : Nat
@@ -129,7 +138,7 @@ structure ConvenioTerms where
   deriving Repr, BEq, DecidableEq
 
 def isConvenioFavorable (c : ConvenioTerms) : Bool :=
-  decide (c.maxWeeklyHours ≤ 40) &&
+  decide (c.maxAnnualAvgWeeklyMinutes ≤ 2400) &&
   decide (c.minRestBetweenShiftsMinutes ≥ 720) &&
   decide (c.minorMaxDailyMinutes ≤ 480) &&
   decide (c.minAdultBreakMinutes ≥ 15) &&
@@ -137,7 +146,7 @@ def isConvenioFavorable (c : ConvenioTerms) : Bool :=
 
 def metalConvenioExample : ConvenioTerms := {
   name := "Convenio Colectivo de Prueba (favorable)"
-  maxWeeklyHours := 38
+  maxAnnualAvgWeeklyMinutes := 2280
   minRestBetweenShiftsMinutes := 720
   minorMaxDailyMinutes := 420
   minAdultBreakMinutes := 20

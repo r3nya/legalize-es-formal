@@ -2,6 +2,8 @@ import LegalizeEs.Types
 import LegalizeEs.Corpus
 import LegalizeEs.Parser
 import LegalizeEs.Checker
+import LegalizeEs.Deontic
+import LegalizeEs.Specs.BOE_A_2015_11430.Art6_34
 
 namespace LegalizeEs.Examples
 
@@ -363,6 +365,32 @@ Texto.
       let badErrs := (checkIndexedCorpusFull (IndexedCorpus.ofActs [caller, missingTarget])).filter LegalError.isError
       okErrs.isEmpty && badErrs.any (·.code == "missing_article")
     | _, _, _ => false) = true := by
+  native_decide
+
+-- Regression for Deontic explainability: obligatory + permitted always cites the obligatory rule ID.
+theorem deontic_obligatory_winner_order_independent :
+    let permRule : Deontic.DeonticRule Unit Unit := {
+      id := "R-PERM", sourceAct := "A", sourceArticle := "art-1", rank := .ley,
+      scope := .stateExclusive, effectiveDate := "2020-01-01", specificity := 10,
+      applies := fun _ => true, action := (), modality := .permitted
+    }
+    let obligRule : Deontic.DeonticRule Unit Unit := {
+      id := "R-OBLIG", sourceAct := "A", sourceArticle := "art-2", rank := .ley,
+      scope := .stateExclusive, effectiveDate := "2020-01-01", specificity := 10,
+      applies := fun _ => true, action := (), modality := .obligatory
+    }
+    Deontic.resolveDeontic [permRule, obligRule] () () == .decided .obligatory "R-OBLIG" &&
+    Deontic.resolveDeontic [obligRule, permRule] () () == .decided .obligatory "R-OBLIG" := by
+  native_decide
+
+-- Regression for Art. 34.1 annual averaging: 44h single week with 2400 min annual average passes; 2401 min fails.
+theorem week44_within_annual_avg_passes :
+    let ag := Specs.BOE_A_2015_11430.Art6_34.week44WithinAnnualAvgContract.agreement
+    let over := { ag with annualAvgWeeklyMinutes := 2401 }
+    Specs.BOE_A_2015_11430.Art6_34.isLawfulAgreement ag &&
+    (Specs.BOE_A_2015_11430.Art6_34.agreementViolations ag).isEmpty &&
+    !Specs.BOE_A_2015_11430.Art6_34.isLawfulAgreement over &&
+    (Specs.BOE_A_2015_11430.Art6_34.agreementViolations over).length == 1 := by
   native_decide
 
 end LegalizeEs.Examples
