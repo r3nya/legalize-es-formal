@@ -100,6 +100,7 @@ structure CrossReference where
   targetArticle : Option String
   kind : RefKind
   rawText : String
+  line : Nat := 0
   deriving Repr, BEq, DecidableEq
 
 -- Single article or disposicion extracted from a Markdown statute.
@@ -122,6 +123,7 @@ structure Act where
   publicationDate : String
   lastUpdated : String
   repealDate : Option String := none
+  sourcePath : String := ""
   articles : List Article
   references : List CrossReference
   deriving Repr, BEq, DecidableEq

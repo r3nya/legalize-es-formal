@@ -1,3 +1,4 @@
+import Std.Data.HashMap
 import Std.Data.HashSet
 import LegalizeEs.Types
 import LegalizeEs.Corpus
@@ -11,6 +12,7 @@ inductive Severity where
 
 -- Structural, referential, and norm-hierarchy diagnostics.
 inductive LegalError where
+  | duplicateActId (actId firstPath secondPath : String)
   | duplicateArticleId (actId articleId : String)
   | unknownTargetAct (sourceAct : String) (ref : CrossReference)
   | missingArticle (sourceAct : String) (ref : CrossReference) (targetArticleId : String)
@@ -26,20 +28,66 @@ def LegalError.severity : LegalError → Severity
 def LegalError.isError (e : LegalError) : Bool :=
   e.severity == .error
 
+def LegalError.code : LegalError → String
+  | .duplicateActId _ _ _ => "duplicate_act_id"
+  | .duplicateArticleId _ _ => "duplicate_article_id"
+  | .unknownTargetAct _ _ => "unknown_target_act"
+  | .missingArticle _ _ _ => "missing_article"
+  | .referenceToRepealedAct _ _ _ => "reference_to_repealed_act"
+  | .referenceToRepealedArticle _ _ _ _ => "reference_to_repealed_article"
+  | .hierarchyViolation _ _ _ _ => "hierarchy_violation"
+
+def LegalError.actId : LegalError → String
+  | .duplicateActId actId _ _ => actId
+  | .duplicateArticleId actId _ => actId
+  | .unknownTargetAct sourceAct _ => sourceAct
+  | .missingArticle sourceAct _ _ => sourceAct
+  | .referenceToRepealedAct sourceAct _ _ => sourceAct
+  | .referenceToRepealedArticle sourceAct _ _ _ => sourceAct
+  | .hierarchyViolation sourceAct _ _ _ => sourceAct
+
+def LegalError.line : LegalError → Nat
+  | .duplicateActId _ _ _ => 0
+  | .duplicateArticleId _ _ => 0
+  | .unknownTargetAct _ ref => ref.line
+  | .missingArticle _ ref _ => ref.line
+  | .referenceToRepealedAct _ ref _ => ref.line
+  | .referenceToRepealedArticle _ ref _ _ => ref.line
+  | .hierarchyViolation _ ref _ _ => ref.line
+
+private def formatLoc (sourceAct : String) (ref : CrossReference) : String :=
+  if ref.line > 0 then s!"{sourceAct}:{ref.line} ({ref.sourceArticle})"
+  else s!"{sourceAct} ({ref.sourceArticle})"
+
 instance : ToString LegalError where
   toString
+    | .duplicateActId actId firstPath secondPath =>
+      let p1 := if firstPath.isEmpty then "<unknown>" else firstPath
+      let p2 := if secondPath.isEmpty then "<unknown>" else secondPath
+      s!"[ERROR] {actId}: duplicate act identifier in '{p1}' and '{p2}'"
     | .duplicateArticleId actId articleId =>
       s!"[ERROR] {actId}: duplicate article id '{articleId}'"
     | .unknownTargetAct sourceAct ref =>
-      s!"[WARN] {sourceAct} ({ref.sourceArticle}): target act '{ref.targetAct}' not loaded in corpus"
+      s!"[WARN] {formatLoc sourceAct ref}: target act '{ref.targetAct}' not loaded in corpus"
     | .missingArticle sourceAct ref targetArticleId =>
-      s!"[ERROR] {sourceAct} ({ref.sourceArticle}): missing target '{targetArticleId}' in {ref.targetAct} [{ref.rawText}]"
+      s!"[ERROR] {formatLoc sourceAct ref}: missing target '{targetArticleId}' in {ref.targetAct} [{ref.rawText}]"
     | .referenceToRepealedAct sourceAct ref targetStatus =>
-      s!"[ERROR] {sourceAct} ({ref.sourceArticle}): {ref.kind} repealed/expired act {ref.targetAct} ({targetStatus}) [{ref.rawText}]"
+      s!"[ERROR] {formatLoc sourceAct ref}: {ref.kind} repealed/expired act {ref.targetAct} ({targetStatus}) [{ref.rawText}]"
     | .referenceToRepealedArticle sourceAct ref targetArticleId targetStatus =>
-      s!"[ERROR] {sourceAct} ({ref.sourceArticle}): {ref.kind} {targetStatus} provision '{targetArticleId}' in {ref.targetAct} [{ref.rawText}]"
+      s!"[ERROR] {formatLoc sourceAct ref}: {ref.kind} {targetStatus} provision '{targetArticleId}' in {ref.targetAct} [{ref.rawText}]"
     | .hierarchyViolation sourceAct ref sourceRank targetRank =>
-      s!"[ERROR] {sourceAct} ({ref.sourceArticle}): hierarchy violation ({sourceRank} {ref.kind} {targetRank} {ref.targetAct}) [{ref.rawText}]"
+      s!"[ERROR] {formatLoc sourceAct ref}: hierarchy violation ({sourceRank} {ref.kind} {targetRank} {ref.targetAct}) [{ref.rawText}]"
+
+def checkDuplicateActs (acts : List Act) : List LegalError :=
+  let rec go (seen : List (String × String)) (acc : List LegalError) : List Act → List LegalError
+    | [] => acc.reverse
+    | act :: rest =>
+      match seen.find? (·.1 == act.identifier) with
+      | some (_, firstPath) =>
+        go seen (.duplicateActId act.identifier firstPath act.sourcePath :: acc) rest
+      | none =>
+        go ((act.identifier, act.sourcePath) :: seen) acc rest
+  go [] [] acts
 
 -- Tail-recursive pass to detect colliding normalized provision IDs in one act.
 def checkDuplicateArticles (act : Act) : List LegalError :=
@@ -117,7 +165,7 @@ def checkAct (corpus : Corpus) (act : Act) : List LegalError :=
   checkDuplicateArticles act ++ act.references.flatMap (checkReference corpus act)
 
 def checkCorpus (corpus : Corpus) : List LegalError :=
-  corpus.flatMap (checkAct corpus)
+  checkDuplicateActs corpus ++ corpus.flatMap (checkAct corpus)
 
 def checkCorpusErrors (corpus : Corpus) : List LegalError :=
   (checkCorpus corpus).filter LegalError.isError
@@ -137,6 +185,16 @@ theorem checkReference_empty_target_article_exists
     simp [hFindArt] at hOk
   | some art =>
     simp [Act.hasArticle, hFindArt]
+
+def checkDuplicateActsFast (acts : List Act) : List LegalError :=
+  let initMap : Std.HashMap String String := Std.HashMap.emptyWithCapacity acts.length
+  let (_, errs) := acts.foldl (init := (initMap, ([] : List LegalError))) fun (seen, acc) act =>
+    match seen.get? act.identifier with
+    | some firstPath =>
+      (seen, .duplicateActId act.identifier firstPath act.sourcePath :: acc)
+    | none =>
+      (seen.insert act.identifier act.sourcePath, acc)
+  errs.reverse
 
 -- O(n) HashSet-backed duplicate detector for large runtime corpora.
 def checkDuplicateArticlesFast (act : Act) : List LegalError :=
@@ -191,10 +249,9 @@ def checkActIndexed (ic : IndexedCorpus) (sourceAct : IndexedAct) : List LegalEr
   checkDuplicateArticlesFast sourceAct.act ++
     sourceAct.act.references.flatMap (checkReferenceIndexed ic sourceAct)
 
+-- Build IndexedAct per act directly so duplicate-ID files are both checked once.
 def checkIndexedCorpus (ic : IndexedCorpus) : List LegalError :=
-  ic.acts.flatMap fun act =>
-    match ic.findAct? act.identifier with
-    | some ia => checkActIndexed ic ia
-    | none => []
+  checkDuplicateActsFast ic.acts ++
+    ic.acts.flatMap fun act => checkActIndexed ic (IndexedAct.ofAct act)
 
 end LegalizeEs

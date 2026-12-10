@@ -32,9 +32,10 @@ def IndexedAct.ofAct (act : Act) : IndexedAct :=
 def IndexedAct.findArticle? (ia : IndexedAct) (artId : String) : Option Article :=
   ia.articles.get? artId
 
+-- Keep the first occurrence on collision to match List.find? semantics in Corpus.findAct.
 def IndexedCorpus.ofActs (acts : List Act) : IndexedCorpus :=
   let map := acts.foldl (init := Std.HashMap.emptyWithCapacity acts.length) fun acc act =>
-    acc.insert act.identifier (IndexedAct.ofAct act)
+    if acc.contains act.identifier then acc else acc.insert act.identifier (IndexedAct.ofAct act)
   { acts := acts, byId := map }
 
 def IndexedCorpus.findAct? (ic : IndexedCorpus) (actId : String) : Option IndexedAct :=

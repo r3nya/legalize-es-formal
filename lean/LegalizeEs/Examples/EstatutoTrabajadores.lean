@@ -102,6 +102,146 @@ theorem ordinals_up_to_99 :
     Parser.ordinalToId "gozarán" == none := by
   native_decide
 
+-- Regression for P2 #4: spaced décima primera..décima novena must not collapse to 10.
+theorem spaced_decima_ordinals :
+    Parser.ordinalToId "décima" == some "10" &&
+    Parser.ordinalToId "décima primera" == some "11" &&
+    Parser.ordinalToId "décima segunda" == some "12" &&
+    Parser.ordinalToId "décima novena" == some "19" := by
+  native_decide
+
+-- Regression for P1 #1: external EU Treaty citations (even near "de la presente ley") must not check as internal.
+private def boe20201566ExcerptMd : String :=
+"---
+title: \"Ley 19/2019, de 30 de diciembre\"
+identifier: \"BOE-A-2020-1566\"
+rank: \"ley\"
+publication_date: \"2020-02-04\"
+last_updated: \"2020-02-04\"
+status: \"in_force\"
+scope: \"Autonómico\"
+---
+###### Disposición adicional décima primera. Derechos.
+
+Texto.
+
+###### Disposición adicional décima segunda. Policía.
+
+Texto.
+
+###### Disposición adicional vigésima novena. Normas.
+
+En atención al artículo 349 del Tratado de Funcionamiento de la Unión Europea, a partir de la entrada en vigor de la presente ley.
+Con observancia de lo dispuesto en el artículo 106, apartado 2, del Tratado de Funcionamiento de la Unión Europea.
+"
+
+theorem external_treaty_ref_not_internal :
+    (match Parser.parseMarkdown "BOE-A-2020-1566" boe20201566ExcerptMd with
+    | .ok act =>
+      act.hasArticle "da-11" &&
+      act.hasArticle "da-12" &&
+      act.references.isEmpty &&
+      checkCorpusErrors [act] == []
+    | .error _ => false) = true := by
+  native_decide
+
+-- Regression for P1 #2: single target article in references_previous is extracted and checked.
+theorem frontmatter_target_article_checked :
+    let targetMd :=
+"---
+identifier: \"BOE-A-2020-1\"
+rank: \"ley\"
+status: \"in_force\"
+publication_date: \"2020-01-01\"
+last_updated: \"2020-01-01\"
+---
+###### Artículo 1. Único.
+
+Texto.
+"
+    let reformMd :=
+"---
+identifier: \"BOE-A-2021-2\"
+rank: \"ley\"
+status: \"in_force\"
+publication_date: \"2021-01-01\"
+last_updated: \"2021-01-01\"
+references_previous: \"MODIFICA [270] BOE-A-2020-1: el artículo 99 de la Ley 1/2020\"
+---
+###### Artículo 1. Modificación.
+
+Texto.
+"
+    (match Parser.parseMarkdown "BOE-A-2020-1" targetMd,
+           Parser.parseMarkdown "BOE-A-2021-2" reformMd with
+    | .ok target, .ok reform =>
+      (reform.references.map (·.targetArticle)) == [some "art-99"] &&
+      (checkCorpusErrors [target, reform]).any (fun e => e.code == "missing_article")
+    | _, _ => false) = true := by
+  native_decide
+
+-- Regression for P2 #5: duplicate identifier flags both paths and checks both acts regardless of order.
+theorem duplicate_act_id_order_independent :
+    let actA : Act := {
+      identifier := "BOE-A-2020-DUP", title := "", scope := "", rank := .ley,
+      status := .inForce, publicationDate := "2020-01-01", lastUpdated := "2020-01-01",
+      sourcePath := "a.md",
+      articles := [{ id := "art-1", kind := .articulo, number := "1", heading := "Art 1", status := .inForce, line := 1 }],
+      references := [{ sourceArticle := "art-1", targetAct := "BOE-A-2020-DUP", targetArticle := some "art-404", kind := .cites, rawText := "art. 404" }]
+    }
+    let actB : Act := {
+      identifier := "BOE-A-2020-DUP", title := "", scope := "", rank := .ley,
+      status := .inForce, publicationDate := "2020-01-01", lastUpdated := "2020-01-01",
+      sourcePath := "b.md",
+      articles := [{ id := "art-1", kind := .articulo, number := "1", heading := "Art 1", status := .inForce, line := 1 }],
+      references := []
+    }
+    let errsAB := (checkIndexedCorpus (IndexedCorpus.ofActs [actA, actB])).filter LegalError.isError
+    let errsBA := (checkIndexedCorpus (IndexedCorpus.ofActs [actB, actA])).filter LegalError.isError
+    errsAB.any (·.code == "duplicate_act_id") &&
+    errsBA.any (·.code == "duplicate_act_id") &&
+    errsAB.any (·.code == "missing_article") &&
+    errsBA.any (·.code == "missing_article") := by
+  native_decide
+
+-- Regression for BOE-A-1995-7730: repealed range "Artículos 93 a 97" must not duplicate Art. 94..97.
+private def boe1995ExcerptMd : String :=
+"---
+identifier: \"BOE-A-1995-7730\"
+rank: \"real_decreto_legislativo\"
+status: \"repealed\"
+publication_date: \"1995-03-29\"
+last_updated: \"2017-01-01\"
+repeal_date: \"2015-11-13\"
+---
+###### Artículos 93.
+
+**(Derogado)**
+
+###### Artículos 93 a 97.
+
+**(Derogados)**
+
+###### Artículo 94. Infracciones leves.
+
+###### (Derogado)
+
+###### Artículo 95. Infracciones graves.
+
+###### (Derogado)
+"
+
+theorem overlapping_repealed_range_no_false_dup :
+    (match Parser.parseMarkdown "BOE-A-1995-7730" boe1995ExcerptMd with
+    | .ok act =>
+      checkDuplicateArticles act == [] &&
+      act.hasArticle "art-93" &&
+      act.hasArticle "art-96" &&
+      act.hasArticle "art-97" &&
+      act.articles.all (·.status == .repealed)
+    | .error _ => false) = true := by
+  native_decide
+
 private def amendingQuoteMd : String :=
 "---
 title: \"Ley de reforma\"
@@ -166,6 +306,12 @@ theorem hierarchy_violation_detected :
     (match checkAct [ley, badOrden] badOrden with
     | [.hierarchyViolation _ _ .orden .ley] => true
     | _ => false) = true := by
+  native_decide
+
+-- Check equivalence between the reference list-based checker and the HashMap-indexed checker.
+theorem list_and_indexed_checkers_equivalent :
+    let fixture := [miniOldEstatuto, draftBrokenReform, draftBrokenReform]
+    checkCorpus fixture == checkIndexedCorpus (IndexedCorpus.ofActs fixture) := by
   native_decide
 
 end LegalizeEs.Examples
