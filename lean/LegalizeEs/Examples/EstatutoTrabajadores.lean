@@ -314,4 +314,55 @@ theorem list_and_indexed_checkers_equivalent :
     checkCorpus fixture == checkIndexedCorpus (IndexedCorpus.ofActs fixture) := by
   native_decide
 
+-- Regression for Stage 1 cross-law catalog resolution: "artículo 139 de la Ley 36/2011".
+theorem cross_law_catalog_resolution_checked :
+    let callerMd :=
+"---
+identifier: \"BOE-A-2015-11430\"
+rank: \"real_decreto_legislativo\"
+status: \"in_force\"
+official_number: \"2/2015\"
+publication_date: \"2015-10-24\"
+last_updated: \"2026-11-26\"
+---
+###### Artículo 34. Jornada.
+
+El procedimiento establecido en el artículo 139 de la Ley 36/2011, de 10 de octubre.
+"
+    let lrjsOkMd :=
+"---
+identifier: \"BOE-A-2011-15936\"
+rank: \"ley\"
+status: \"in_force\"
+official_number: \"36/2011\"
+publication_date: \"2011-10-11\"
+last_updated: \"2025-01-01\"
+---
+###### Artículo 139. Procedimiento.
+
+Texto.
+"
+    let lrjsMissingMd :=
+"---
+identifier: \"BOE-A-2011-15936\"
+rank: \"ley\"
+status: \"in_force\"
+official_number: \"36/2011\"
+publication_date: \"2011-10-11\"
+last_updated: \"2025-01-01\"
+---
+###### Artículo 1. Objeto.
+
+Texto.
+"
+    (match Parser.parseMarkdown "BOE-A-2015-11430" callerMd,
+           Parser.parseMarkdown "BOE-A-2011-15936" lrjsOkMd,
+           Parser.parseMarkdown "BOE-A-2011-15936" lrjsMissingMd with
+    | .ok caller, .ok okTarget, .ok missingTarget =>
+      let okErrs := (checkIndexedCorpusFull (IndexedCorpus.ofActs [caller, okTarget])).filter LegalError.isError
+      let badErrs := (checkIndexedCorpusFull (IndexedCorpus.ofActs [caller, missingTarget])).filter LegalError.isError
+      okErrs.isEmpty && badErrs.any (·.code == "missing_article")
+    | _, _, _ => false) = true := by
+  native_decide
+
 end LegalizeEs.Examples

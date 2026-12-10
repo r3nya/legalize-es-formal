@@ -2,7 +2,9 @@ import LegalizeEs
 
 open LegalizeEs
 open LegalizeEs.Parser
+open LegalizeEs.SpecAnchor
 open LegalizeEs.Examples
+open LegalizeEs.Specs.BOE_A_2015_11430
 
 private inductive OutputFormat where
   | text
@@ -11,6 +13,8 @@ private inductive OutputFormat where
 
 private inductive CliMode where
   | allRepo
+  | checkSpecs
+  | printAnchor (boeId articleId : String)
   | dir (path : System.FilePath)
   | targets (items : List String)
 
@@ -18,13 +22,16 @@ private structure CliOptions where
   mode : CliMode
   format : OutputFormat
 
+private def usageMsg : String :=
+  "Usage: legalize-check [--format text|json] [--all | --dir <path> | --check-specs | --print-anchor <BOE-ID> <art-id> | <BOE-ID or .md path>...]"
+
 private def parseCliArgs (args : List String) : Except String CliOptions :=
   let rec go (fmt : OutputFormat) (rest : List String) : Except String (OutputFormat × List String) :=
     match rest with
     | [] => .ok (fmt, [])
     | "--format" :: "json" :: tail => go .json tail
     | "--format" :: "text" :: tail => go .text tail
-    | "--format" :: _ => .error "Usage: legalize-check [--format text|json] [--all | --dir <path> | <BOE-ID or .md path>...]"
+    | "--format" :: _ => .error usageMsg
     | x :: tail => do
       let (f, items) ← go fmt tail
       return (f, x :: items)
@@ -32,9 +39,11 @@ private def parseCliArgs (args : List String) : Except String CliOptions :=
     let (fmt, rem) ← go .text args
     match rem with
     | ["--all"] => return { mode := .allRepo, format := fmt }
+    | ["--check-specs"] => return { mode := .checkSpecs, format := fmt }
+    | ["--print-anchor", boeId, artId] => return { mode := .printAnchor boeId artId, format := fmt }
     | ["--dir", d] => return { mode := .dir d, format := fmt }
-    | "--all" :: _ | "--dir" :: _ =>
-      throw "Usage: legalize-check [--format text|json] [--all | --dir <path> | <BOE-ID or .md path>...]"
+    | "--all" :: _ | "--dir" :: _ | "--check-specs" :: _ | "--print-anchor" :: _ =>
+      throw usageMsg
     | items => return { mode := .targets items, format := fmt }
 
 -- Walk up from current working directory to locate .legalize.yml manifest.
@@ -116,6 +125,34 @@ private def failStartup (fmt : OutputFormat) (msg : String) : IO UInt32 := do
     IO.eprintln s!"Error: {msg}"
   return 2
 
+private def allSpecAnchors : List SpecAnchor :=
+  Art6_34.anchors ++ Art56_DT11.anchors
+
+private def runCheckSpecs (fmt : OutputFormat) (repoRoot : System.FilePath) : IO UInt32 := do
+  let mut statuses : List AnchorStatus := []
+  for a in allSpecAnchors do
+    statuses := (← verifyAnchor repoRoot a) :: statuses
+  let ordered := statuses.reverse
+  let allOk := ordered.all fun s => match s with | .ok _ => true | _ => false
+  if fmt == .json then
+    let items := ordered.map fun st =>
+      match st with
+      | .ok a =>
+        "{" ++ s!"\"status\":\"ok\",\"spec\":{jsonEscape a.specName},\"act\":{jsonEscape a.actId},\"article\":{jsonEscape a.articleId},\"sha256\":{jsonEscape a.expectedSha}" ++ "}"
+      | .stale a actual =>
+        "{" ++ s!"\"status\":\"stale\",\"spec\":{jsonEscape a.specName},\"act\":{jsonEscape a.actId},\"article\":{jsonEscape a.articleId},\"expected_sha256\":{jsonEscape a.expectedSha},\"actual_sha256\":{jsonEscape actual}" ++ "}"
+      | .error a msg =>
+        "{" ++ s!"\"status\":\"error\",\"spec\":{jsonEscape a.specName},\"act\":{jsonEscape a.actId},\"article\":{jsonEscape a.articleId},\"error\":{jsonEscape msg}" ++ "}"
+    IO.println ("{" ++ s!"\"all_ok\":{allOk},\"anchors\":[{String.intercalate "," items}]" ++ "}")
+  else
+    IO.println s!"=== Legalize-ES SpecAnchor Traceability ({ordered.length} anchors) ==="
+    for st in ordered do
+      match st with
+      | .ok a => IO.println s!"  [OK] {a.specName} -> {a.actId}#{a.articleId} ({a.expectedSha.take 12}...)"
+      | .stale a actual => IO.println s!"  [STALE] {a.specName} -> {a.actId}#{a.articleId}: expected {a.expectedSha}, got {actual}"
+      | .error a msg => IO.println s!"  [ERROR] {a.specName} -> {a.actId}#{a.articleId}: {msg}"
+  return if allOk then 0 else 1
+
 def main (args : List String) : IO UInt32 := do
   let tStart ← IO.monoMsNow
   let opts ←
@@ -124,6 +161,22 @@ def main (args : List String) : IO UInt32 := do
     | .error msg =>
       IO.eprintln msg
       return 2
+
+  match opts.mode with
+  | .checkSpecs =>
+    let some repoRoot ← findRepoRoot
+      | return ← failStartup opts.format "Could not find .legalize.yml in current directory or its parents"
+    return ← runCheckSpecs opts.format repoRoot
+  | .printAnchor boeId artId =>
+    let some repoRoot ← findRepoRoot
+      | return ← failStartup opts.format "Could not find .legalize.yml in current directory or its parents"
+    match ← computeArticleAnchorSha repoRoot boeId artId with
+    | .ok sha =>
+      IO.println sha
+      return 0
+    | .error msg =>
+      return ← failStartup opts.format msg
+  | _ => pure ()
 
   let isDefaultDemo := match opts.mode with | .targets [] => true | _ => false
   let mut acts : Array Act := #[]
@@ -157,6 +210,7 @@ def main (args : List String) : IO UInt32 := do
         match ← loadActFile path with
         | .ok act => acts := acts.push act
         | .error err => parseFailures := parseFailures.push (path.toString, err)
+  | .checkSpecs | .printAnchor _ _ => pure ()
 
   if acts.isEmpty then
     let extra :=
@@ -166,7 +220,7 @@ def main (args : List String) : IO UInt32 := do
 
   let tParsed ← IO.monoMsNow
   let corpus := IndexedCorpus.ofActs acts.toList
-  let diagnostics := checkIndexedCorpus corpus
+  let diagnostics := checkIndexedCorpusFull corpus
   let errors := diagnostics.filter LegalError.isError
   let warnings := diagnostics.filter (!LegalError.isError ·)
   let tChecked ← IO.monoMsNow
@@ -179,7 +233,7 @@ def main (args : List String) : IO UInt32 := do
 
     if acts.size ≤ 10 then
       for act in acts do
-        IO.println s!"  {act.identifier} ({act.status}) [{act.sourcePath}]: {act.articles.length} provisions, {act.references.length} refs"
+        IO.println s!"  {act.identifier} ({act.status}) [{act.sourcePath}]: {act.articles.length} provisions, {act.references.length} refs, {act.externalCitations.length} ext-refs"
 
     if !parseFailures.isEmpty then
       IO.println s!"\nParse failures ({parseFailures.size}):"

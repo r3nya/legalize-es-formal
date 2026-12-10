@@ -1,0 +1,58 @@
+name: Lean Formal Verification
+
+on:
+  push:
+    branches: [main, "feat/**"]
+    paths:
+      - "lean/**"
+      - ".github/workflows/lean-verify.yml"
+  pull_request:
+    paths:
+      - "lean/**"
+      - ".github/workflows/lean-verify.yml"
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install elan and Lean toolchain
+        run: |
+          curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain "$(cat lean/lean-toolchain)"
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Verify zero sorry in Lean sources
+        run: |
+          if grep -rn '\bsorry\b' lean/LegalizeEs/; then
+            echo "Found sorry in Lean sources"
+            exit 1
+          fi
+
+      - name: Build Lean library, proofs, and executables
+        working-directory: lean
+        run: lake build
+
+      - name: Verify SpecAnchor hashes against Markdown statutes
+        working-directory: lean
+        run: lake exe legalize-check --check-specs
+
+      - name: Verify cross-law cluster (ET + LRJS + Constitución)
+        working-directory: lean
+        run: lake exe legalize-check BOE-A-2015-11430 BOE-A-2011-15936 BOE-A-1978-31229
+
+      - name: Run counterexample audit suite
+        working-directory: lean
+        run: lake exe legalize-et audit
+
+      - name: Generate es/70 JSON diagnostic report
+        working-directory: lean
+        run: |
+          lake exe legalize-check --format json --dir ../es/70 > es70-report.json || true
+          python3 -m json.tool es70-report.json > /dev/null
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: es70-report
+          path: lean/es70-report.json

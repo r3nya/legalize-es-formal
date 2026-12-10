@@ -103,6 +103,16 @@ structure CrossReference where
   line : Nat := 0
   deriving Repr, BEq, DecidableEq
 
+-- Unresolved external citation (e.g. "artículo 139 de la Ley 36/2011") resolved via corpus catalog.
+structure ExternalCitation where
+  sourceArticle : String
+  targetRank : NormRank
+  targetOfficialNumber : String
+  targetArticle : String
+  rawText : String
+  line : Nat := 0
+  deriving Repr, BEq, DecidableEq
+
 -- Single article or disposicion extracted from a Markdown statute.
 structure Article where
   id : String
@@ -123,9 +133,12 @@ structure Act where
   publicationDate : String
   lastUpdated : String
   repealDate : Option String := none
+  officialNumber : String := ""
+  entryIntoForce : String := ""
   sourcePath : String := ""
   articles : List Article
   references : List CrossReference
+  externalCitations : List ExternalCitation := []
   deriving Repr, BEq, DecidableEq
 
 end LegalizeEs

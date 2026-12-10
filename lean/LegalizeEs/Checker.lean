@@ -254,4 +254,154 @@ def checkIndexedCorpus (ic : IndexedCorpus) : List LegalError :=
   checkDuplicateActsFast ic.acts ++
     ic.acts.flatMap fun act => checkActIndexed ic (IndexedAct.ofAct act)
 
+-- Resolve external citations via the corpus catalog and check target articles when the statute is loaded.
+def checkExternalCitationsIndexed (ic : IndexedCorpus) (act : Act) : List LegalError :=
+  let ia := IndexedAct.ofAct act
+  act.externalCitations.flatMap fun ext =>
+    match ic.resolveCatalog? ext.targetRank ext.targetOfficialNumber with
+    | none => []
+    | some targetBoeId =>
+      let ref : CrossReference := {
+        sourceArticle := ext.sourceArticle
+        targetAct := targetBoeId
+        targetArticle := some ext.targetArticle
+        kind := .cites
+        rawText := ext.rawText
+        line := ext.line
+      }
+      checkReferenceIndexed ic ia ref
+
+def checkIndexedCorpusFull (ic : IndexedCorpus) : List LegalError :=
+  checkIndexedCorpus ic ++ ic.acts.flatMap (checkExternalCitationsIndexed ic)
+
+-- Kernel proofs establishing universal equivalence between the list and HashMap/HashSet checkers.
+
+private theorem checkDuplicateArticles_step (act : Act)
+    (arts : List Article) (seenList : List String) (seenSet : Std.HashSet String)
+    (acc : List LegalError)
+    (hInv : ∀ k, seenSet.contains k = seenList.contains k) :
+    (arts.foldl (fun (p : Std.HashSet String × List LegalError) art =>
+      if p.1.contains art.id then (p.1, .duplicateArticleId act.identifier art.id :: p.2)
+      else (p.1.insert art.id, p.2)) (seenSet, acc)).2.reverse =
+    checkDuplicateArticles.go act seenList acc arts := by
+  induction arts generalizing seenList seenSet acc with
+  | nil =>
+    simp [checkDuplicateArticles.go]
+  | cons art rest ih =>
+    simp only [List.foldl_cons, checkDuplicateArticles.go]
+    rw [hInv art.id]
+    by_cases hC : seenList.contains art.id = true
+    · simp only [hC, ↓reduceIte]
+      exact ih seenList seenSet (.duplicateArticleId act.identifier art.id :: acc) hInv
+    · have hCF : seenList.contains art.id = false := Bool.eq_false_iff.mpr hC
+      simp only [hCF, Bool.false_eq_true, ↓reduceIte]
+      apply ih (art.id :: seenList) (seenSet.insert art.id) acc
+      intro k
+      rw [Std.HashSet.contains_insert, List.contains_cons, hInv k]
+      by_cases hEq : (art.id == k) = true
+      · have hEq' : (k == art.id) = true := by
+          have hs : art.id = k := eq_of_beq hEq
+          rw [hs, beq_self_eq_true]
+        simp [hEq, hEq']
+      · have hEqF : (art.id == k) = false := Bool.eq_false_iff.mpr hEq
+        have hEqF' : (k == art.id) = false := by
+          by_cases hK : (k == art.id) = true
+          · have hs : k = art.id := eq_of_beq hK
+            rw [hs, beq_self_eq_true] at hEqF
+            cases hEqF
+          · exact Bool.eq_false_iff.mpr hK
+        simp [hEqF, hEqF']
+
+theorem checkDuplicateArticlesFast_eq (act : Act) :
+    checkDuplicateArticlesFast act = checkDuplicateArticles act := by
+  unfold checkDuplicateArticlesFast checkDuplicateArticles
+  apply checkDuplicateArticles_step
+  intro k
+  rw [Std.HashSet.contains_emptyWithCapacity]
+  rfl
+
+private theorem checkDuplicateActs_step
+    (acts : List Act) (seenList : List (String × String)) (seenMap : Std.HashMap String String)
+    (acc : List LegalError)
+    (hInv : ∀ k, seenMap.get? k = (seenList.find? (·.1 == k)).map Prod.snd) :
+    (acts.foldl (fun (p : Std.HashMap String String × List LegalError) act =>
+      match p.1.get? act.identifier with
+      | some firstPath => (p.1, .duplicateActId act.identifier firstPath act.sourcePath :: p.2)
+      | none => (p.1.insert act.identifier act.sourcePath, p.2)) (seenMap, acc)).2.reverse =
+    checkDuplicateActs.go seenList acc acts := by
+  induction acts generalizing seenList seenMap acc with
+  | nil =>
+    simp [checkDuplicateActs.go]
+  | cons act rest ih =>
+    simp only [List.foldl_cons, checkDuplicateActs.go]
+    have hK := hInv act.identifier
+    cases hFind : seenList.find? (·.1 == act.identifier) with
+    | some pair =>
+      have hMap : seenMap.get? act.identifier = some pair.2 := by rw [hK, hFind]; rfl
+      rw [hMap]
+      exact ih seenList seenMap (.duplicateActId act.identifier pair.2 act.sourcePath :: acc) hInv
+    | none =>
+      have hMap : seenMap.get? act.identifier = none := by rw [hK, hFind]; rfl
+      rw [hMap]
+      apply ih ((act.identifier, act.sourcePath) :: seenList) (seenMap.insert act.identifier act.sourcePath) acc
+      intro k
+      rw [Std.HashMap.get?_insert, List.find?_cons, hInv k]
+      by_cases hEq : (act.identifier == k) = true
+      · simp [hEq]
+      · have hEqF : (act.identifier == k) = false := Bool.eq_false_iff.mpr hEq
+        simp [hEqF]
+
+theorem checkDuplicateActsFast_eq (acts : List Act) :
+    checkDuplicateActsFast acts = checkDuplicateActs acts := by
+  unfold checkDuplicateActsFast checkDuplicateActs
+  apply checkDuplicateActs_step
+  intro k
+  rw [Std.HashMap.get?_emptyWithCapacity]
+  rfl
+
+private theorem indexedAct_act_eq (a : Act) : (IndexedAct.ofAct a).act = a := rfl
+
+theorem isSourceActiveIndexed_eq (sourceAct : Act) (ref : CrossReference) :
+    isSourceActiveIndexed (IndexedAct.ofAct sourceAct) ref = isSourceActive sourceAct ref := by
+  unfold isSourceActiveIndexed isSourceActive
+  rw [indexedAct_act_eq, IndexedAct.findArticle?_eq_findArticle]
+
+theorem checkReferenceIndexed_eq (acts : List Act) (sourceAct : Act) (ref : CrossReference) :
+    checkReferenceIndexed (IndexedCorpus.ofActs acts) (IndexedAct.ofAct sourceAct) ref =
+    checkReference acts sourceAct ref := by
+  unfold checkReferenceIndexed checkReference Corpus.findAct
+  rw [IndexedCorpus.findAct?_eq_findAct]
+  cases hFind : acts.find? (·.identifier == ref.targetAct) with
+  | none =>
+    rfl
+  | some targetAct =>
+    simp only [Option.map_some]
+    rw [isSourceActiveIndexed_eq]
+    cases ref.targetArticle with
+    | none => rfl
+    | some artId =>
+      dsimp only
+      rw [IndexedAct.findArticle?_eq_findArticle]
+      rfl
+
+private theorem flatMap_congr_fn {α β : Type} (xs : List α) (f g : α → List β)
+    (h : ∀ x, f x = g x) : xs.flatMap f = xs.flatMap g := by
+  induction xs with
+  | nil => rfl
+  | cons x rest ih => simp [List.flatMap_cons, h x, ih]
+
+theorem checkActIndexed_eq (acts : List Act) (act : Act) :
+    checkActIndexed (IndexedCorpus.ofActs acts) (IndexedAct.ofAct act) = checkAct acts act := by
+  unfold checkActIndexed checkAct
+  rw [checkDuplicateArticlesFast_eq]
+  congr 1
+  exact flatMap_congr_fn act.references _ _ (checkReferenceIndexed_eq acts act)
+
+theorem checkIndexedCorpus_eq_checkCorpus (acts : List Act) :
+    checkIndexedCorpus (IndexedCorpus.ofActs acts) = checkCorpus acts := by
+  unfold checkIndexedCorpus checkCorpus
+  rw [checkDuplicateActsFast_eq]
+  congr 1
+  exact flatMap_congr_fn acts _ _ (checkActIndexed_eq acts)
+
 end LegalizeEs

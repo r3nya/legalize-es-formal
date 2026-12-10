@@ -424,18 +424,20 @@ private def externalInstrumentWords : List String :=
   ]
 
 private def anaphoricPrefixes : List String :=
-  ["citado", "citada", "dicho", "dicha", "referido", "referida", "mencionado", "mencionada"]
+  ["citado", "citada", "dicho", "dicha", "referido", "referida", "mencionado", "mencionada", "su"]
 
 private def subItemBridgeWords : List String :=
   [ "apartado", "apartados", "letra", "letras", "numero", "numeros"
   , "parrafo", "parrafos", "inciso", "incisos", "punto", "puntos"
   , "epigrafe", "subapartado", "regla", "reglas"
+  , "articulo", "articulos", "disposicion", "disposiciones"
   , "y", "o", "a", "al", "en", "su", "sus", "el", "la", "los", "las"
   ]
 
 private def isSubItemToken (tok : String) : Bool :=
   let w := stripEdgePunct tok
   subItemBridgeWords.contains w ||
+  latinSuffixes.contains w ||
   (takeLeadingDigits w).isSome ||
   w.length == 1 ||
   (ordinalToId w).isSome
@@ -514,16 +516,81 @@ private def isAmendingProvision (heading : String) (sliceLines : Array String) :
        bodyNorm.contains "texto refundido" || bodyNorm.contains "decreto" ||
        bodyNorm.contains "estatuto" || bodyNorm.contains "codigo")
 
--- Extract internal `artículo` and `disposición` citations from one provision body.
-private def extractInternalRefs
+private def isOfficialNumToken (s : String) : Bool :=
+  match s.splitOn "/" with
+  | [num, year] => isAllDigits num && isAllDigits year && year.length == 4
+  | _ => false
+
+private def parseExternalTargetPhrase (tokens : Array String) (startIdx : Nat) : Option (NormRank × String × String) :=
+  let tok (offset : Nat) : String :=
+    if startIdx + offset < tokens.size then stripEdgePunct (normalizeLower tokens[startIdx + offset]!)
+    else ""
+  let w0 := tok 0
+  let w1 := tok 1
+  let w2 := tok 2
+  let w3 := tok 3
+  if w0 == "constitucion" then
+    some (.constitucion, "CE", "Constitución")
+  else if w0 == "ley" && w1 == "organica" && isOfficialNumToken w2 then
+    some (.leyOrganica, w2, s!"Ley Orgánica {w2}")
+  else if w0 == "ley" && isOfficialNumToken w1 then
+    some (.ley, w1, s!"Ley {w1}")
+  else if w0 == "real" && w1 == "decreto" && w2 == "legislativo" && isOfficialNumToken w3 then
+    some (.realDecretoLegislativo, w3, s!"Real Decreto Legislativo {w3}")
+  else if w0 == "real" && w1 == "decreto-ley" && isOfficialNumToken w2 then
+    some (.realDecretoLey, w2, s!"Real Decreto-ley {w2}")
+  else if w0 == "real" && w1 == "decreto" && w2 == "ley" && isOfficialNumToken w3 then
+    some (.realDecretoLey, w3, s!"Real Decreto-ley {w3}")
+  else if w0 == "real" && w1 == "decreto" && isOfficialNumToken w2 then
+    some (.realDecreto, w2, s!"Real Decreto {w2}")
+  else
+    none
+
+private def extractExternalCitation?
+    (tokens : Array String)
+    (sourceArticle targetArticle rawRef : String)
+    (afterRefIdx lineNo : Nat) : Option ExternalCitation := Id.run do
+  let mut j := afterRefIdx
+  let maxScan := min tokens.size (afterRefIdx + 12)
+  while j < maxScan do
+    let raw := tokens[j]!
+    let normRaw := normalizeLower raw
+    let w := stripEdgePunct normRaw
+    if w == "del" || w == "de" then
+      let mut k := j + 1
+      if w == "de" && k < tokens.size then
+        let art := stripEdgePunct (normalizeLower tokens[k]!)
+        if art == "la" || art == "las" || art == "los" || art == "el" then
+          k := k + 1
+      if let some (rank, offNum, normLabel) := parseExternalTargetPhrase tokens k then
+        return some {
+          sourceArticle := sourceArticle
+          targetRank := rank
+          targetOfficialNumber := offNum
+          targetArticle := targetArticle
+          rawText := s!"{rawRef} ({normLabel})"
+          line := lineNo
+        }
+      j := j + 1
+    else
+      if raw.endsWith "." && (takeLeadingDigits w).isNone then
+        break
+      if !isSubItemToken normRaw then
+        break
+      j := j + 1
+  return none
+
+-- Extract internal and catalog-resolvable external citations from one provision body.
+private def extractBodyRefs
     (actId : String)
     (sourceArticle : String)
     (kind : ProvisionKind)
     (heading : String)
     (startBodyLine : Nat)
-    (sliceLines : Array String) : List CrossReference := Id.run do
+    (sliceLines : Array String) : List CrossReference × List ExternalCitation := Id.run do
   let skipUnlessSelf := kind == .disposicionDerogatoria || isAmendingProvision heading sliceLines
   let mut out : List CrossReference := []
+  let mut extOut : List ExternalCitation := []
   let mut inQuote := false
 
   for offset in [0:sliceLines.size] do
@@ -554,8 +621,9 @@ private def extractInternalRefs
                   let s2 := stripEdgePunct (normalizeLower tokens[i + 2]!)
                   if latinSuffixes.contains s2 then (s!"{d}-{s2}", i + 3) else (d, i + 2)
                 else (d, i + 2)
-              if classifyRefTarget tokens i afterIdx == .internal then
-                let rawSnippet := s!"{tokens[i]!} {tokens[i + 1]!}"
+              let rawSnippet := s!"{tokens[i]!} {tokens[i + 1]!}"
+              match classifyRefTarget tokens i afterIdx with
+              | .internal =>
                 out := {
                   sourceArticle := sourceArticle
                   targetAct := actId
@@ -564,6 +632,10 @@ private def extractInternalRefs
                   rawText := rawSnippet
                   line := lineNo
                 } :: out
+              | .external =>
+                if let some ext := extractExternalCitation? tokens sourceArticle s!"art-{num}" rawSnippet afterIdx lineNo then
+                  extOut := ext :: extOut
+              | .ambiguous => pure ()
         else if tok == "disposicion" then
           if i + 2 < tokens.size then
             let kindTok := stripEdgePunct (normalizeLower tokens[i + 1]!)
@@ -580,17 +652,23 @@ private def extractInternalRefs
               match ordinalToId ordCandidate with
               | none => pure ()
               | some ordId =>
-                if classifyRefTarget tokens i afterIdx == .internal then
+                let rawSnippet := s!"{tokens[i]!} {tokens[i + 1]!} {rawTail}"
+                match classifyRefTarget tokens i afterIdx with
+                | .internal =>
                   out := {
                     sourceArticle := sourceArticle
                     targetAct := actId
                     targetArticle := some s!"{pfx}-{ordId}"
                     kind := .cites
-                    rawText := s!"{tokens[i]!} {tokens[i + 1]!} {rawTail}"
+                    rawText := rawSnippet
                     line := lineNo
                   } :: out
+                | .external =>
+                  if let some ext := extractExternalCitation? tokens sourceArticle s!"{pfx}-{ordId}" rawSnippet afterIdx lineNo then
+                    extOut := ext :: extOut
+                | .ambiguous => pure ()
 
-  return out.reverse
+  return (out.reverse, extOut.reverse)
 
 private def deduplicateRefs (refs : List CrossReference) : List CrossReference :=
   let initSet : Std.HashSet String := Std.HashSet.emptyWithCapacity refs.length
@@ -599,6 +677,15 @@ private def deduplicateRefs (refs : List CrossReference) : List CrossReference :
     fun (seen, acc) r =>
       let key := s!"{r.sourceArticle}|{r.targetAct}|{r.targetArticle.getD ""}|{r.kind}"
       if seen.contains key then (seen, acc) else (seen.insert key, r :: acc)
+  rev.reverse
+
+private def deduplicateExternal (exts : List ExternalCitation) : List ExternalCitation :=
+  let initSet : Std.HashSet String := Std.HashSet.emptyWithCapacity exts.length
+  let (_, rev) := exts.foldl
+    (init := (initSet, ([] : List ExternalCitation)))
+    fun (seen, acc) e =>
+      let key := s!"{e.sourceArticle}|{e.targetRank}|{e.targetOfficialNumber}|{e.targetArticle}"
+      if seen.contains key then (seen, acc) else (seen.insert key, e :: acc)
   rev.reverse
 
 def parseMarkdown (fallbackId : String) (content : String) (sourcePath : String := "") : Except String Act := do
@@ -627,6 +714,7 @@ def parseMarkdown (fallbackId : String) (content : String) (sourcePath : String 
 
   let mut articles : List Article := []
   let mut refs : List CrossReference := parseFrontmatterRefs (fm.getD "references_previous" "") refPrevLine
+  let mut extRefs : List ExternalCitation := []
 
   for hIdx in [0:headings.size] do
     let (startIdx, hList) := headings[hIdx]!
@@ -638,8 +726,9 @@ def parseMarkdown (fallbackId : String) (content : String) (sourcePath : String 
         continue
       let updatedArt := { h.article with status := status }
       articles := updatedArt :: articles
-      let internalRefs := extractInternalRefs actId updatedArt.id updatedArt.kind updatedArt.heading (startIdx + 2) sliceLines
+      let (internalRefs, externalRefs) := extractBodyRefs actId updatedArt.id updatedArt.kind updatedArt.heading (startIdx + 2) sliceLines
       refs := refs ++ internalRefs
+      extRefs := extRefs ++ externalRefs
 
   let repealDate :=
     match fm.get? "repeal_date" with
@@ -655,10 +744,40 @@ def parseMarkdown (fallbackId : String) (content : String) (sourcePath : String 
     publicationDate := fm.getD "publication_date" ""
     lastUpdated := fm.getD "last_updated" ""
     repealDate := repealDate
+    officialNumber := fm.getD "official_number" ""
+    entryIntoForce := fm.getD "entry_into_force" ""
     sourcePath := sourcePath
     articles := articles.reverse
     references := deduplicateRefs refs
+    externalCitations := deduplicateExternal extRefs
   }
+
+-- Extract normalized body text (excluding BOE editorial blockquotes) for SpecAnchor SHA-256 verification.
+def extractArticleBodyNormalized (content : String) (targetArticleId : String) : Except String String := do
+  let lines := (content.splitOn "\n").toArray
+  let (_, bodyStart, _) ← parseFrontmatter lines
+  let mut headings : Array (Nat × List ParsedHeading) := #[]
+  let mut inQuote := false
+  for idx in [bodyStart:lines.size] do
+    let line := lines[idx]!
+    let wasInQuote := inQuote
+    let (_, nextQuote) := stripGuillemetState inQuote line
+    inQuote := nextQuote
+    if !wasInQuote then
+      let parsed := parseHeading line (idx + 1)
+      if !parsed.isEmpty then
+        headings := headings.push (idx, parsed)
+
+  for hIdx in [0:headings.size] do
+    let (startIdx, hList) := headings[hIdx]!
+    if hList.any (·.article.id == targetArticleId) then
+      let endIdx := if hIdx + 1 < headings.size then headings[hIdx + 1]!.1 else lines.size
+      let sliceLines := lines.extract startIdx endIdx
+      let bodyLines := sliceLines.toList.filterMap fun l =>
+        let t := trimStr l
+        if t.isEmpty || t.startsWith ">" then none else some t
+      return String.intercalate "\n" bodyLines
+  throw s!"Article '{targetArticleId}' not found"
 
 def loadActFile (path : System.FilePath) : IO (Except String Act) := do
   let content ← IO.FS.readFile path
