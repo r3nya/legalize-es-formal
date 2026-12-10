@@ -1,0 +1,608 @@
+import Std.Data.HashMap
+import Std.Data.HashSet
+import LegalizeEs.Types
+
+namespace LegalizeEs.Parser
+
+private def foldChar (c : Char) : Char :=
+  match c with
+  | 'á' | 'Á' | 'à' | 'À' => 'a'
+  | 'é' | 'É' | 'è' | 'È' => 'e'
+  | 'í' | 'Í' | 'ì' | 'Ì' => 'i'
+  | 'ó' | 'Ó' | 'ò' | 'Ò' => 'o'
+  | 'ú' | 'Ú' | 'ü' | 'Ü' => 'u'
+  | 'ñ' | 'Ñ' => 'n'
+  | _ => c.toLower
+
+def normalizeLower (s : String) : String :=
+  String.ofList (s.toList.map foldChar)
+
+private def trimStr (s : String) : String :=
+  s.trimAscii.toString
+
+private def collapseSpaces (s : String) : String :=
+  let parts := (s.splitOn " ").filter (!·.isEmpty)
+  String.intercalate " " parts
+
+private def stripEdgePunct (s : String) : String :=
+  let isJunk (c : Char) : Bool :=
+    c == '.' || c == ',' || c == ';' || c == ':' || c == ')' || c == '(' ||
+    c == ']' || c == '[' || c == '"' || c == '*' || c == '«' || c == '»'
+  let chars := s.toList.dropWhile isJunk |>.reverse |>.dropWhile isJunk |>.reverse
+  String.ofList chars
+
+private def isAsciiDigit (c : Char) : Bool :=
+  '0' ≤ c && c ≤ '9'
+
+private def takeLeadingDigits (s : String) : Option String :=
+  let ds := s.toList.takeWhile isAsciiDigit
+  if ds.isEmpty then none else some (String.ofList ds)
+
+private def isAllDigits (s : String) : Bool :=
+  !s.isEmpty && s.toList.all isAsciiDigit
+
+private def latinSuffixes : List String :=
+  ["bis", "ter", "quater", "quinquies", "sexies", "septies", "octies", "nonies", "decies"]
+
+private def unitOrdinals : List (String × Nat) :=
+  [ ("primera", 1), ("primero", 1)
+  , ("segunda", 2), ("segundo", 2)
+  , ("tercera", 3), ("tercero", 3)
+  , ("cuarta", 4), ("cuarto", 4)
+  , ("quinta", 5), ("quinto", 5)
+  , ("sexta", 6), ("sexto", 6)
+  , ("septima", 7), ("septimo", 7)
+  , ("octava", 8), ("octavo", 8)
+  , ("novena", 9), ("noveno", 9)
+  ]
+
+private def unitOrdinalNames : List String :=
+  unitOrdinals.map Prod.fst
+
+private def smallOrdinalMap : Std.HashMap String String :=
+  let entries : List (String × String) :=
+    [ ("unica", "unica"), ("unico", "unica")
+    , ("decima", "10"), ("decimo", "10")
+    , ("undecima", "11"), ("undecimo", "11")
+    , ("duodecima", "12"), ("duodecimo", "12")
+    , ("decimotercera", "13"), ("decimotercero", "13")
+    , ("decimocuarta", "14"), ("decimocuarto", "14")
+    , ("decimoquinta", "15"), ("decimoquinto", "15")
+    , ("decimosexta", "16"), ("decimosexto", "16")
+    , ("decimoseptima", "17"), ("decimoseptimo", "17")
+    , ("decimoctava", "18"), ("decimoctavo", "18")
+    , ("decimonovena", "19"), ("decimonoveno", "19")
+    ] ++ unitOrdinals.map fun (k, n) => (k, toString n)
+  entries.foldl (init := Std.HashMap.emptyWithCapacity entries.length) fun m (k, v) =>
+    m.insert k v
+
+private def tenStems : List (String × Nat) :=
+  [ ("vigesim", 20)
+  , ("trigesim", 30)
+  , ("cuadragesim", 40)
+  , ("quincuagesim", 50)
+  , ("sexagesim", 60)
+  , ("septuagesim", 70)
+  , ("octogesim", 80)
+  , ("nonagesim", 90)
+  ]
+
+private def parseUnitOrdinal (s : String) : Option Nat :=
+  (unitOrdinals.find? (·.1 == s)).map Prod.snd
+
+private def parseCompoundTen (cleaned : String) : Option String :=
+  tenStems.findSome? fun (stem, base) =>
+    if !cleaned.startsWith stem then
+      none
+    else
+      let tail := (cleaned.drop stem.length).toString
+      if tail == "a" || tail == "o" then
+        some (toString base)
+      else if tail.startsWith "a " || tail.startsWith "o " then
+        let unitPart := trimStr (tail.drop 2).toString
+        (parseUnitOrdinal unitPart).map fun u => toString (base + u)
+      else
+        match parseUnitOrdinal tail with
+        | some u => some (toString (base + u))
+        | none =>
+          if tail.startsWith "a" || tail.startsWith "o" then
+            let unitPart := (tail.drop 1).toString
+            (parseUnitOrdinal unitPart).map fun u => toString (base + u)
+          else
+            none
+
+-- Normalize Spanish ordinals ("única", 1..99 in spaced/joined forms) and digits.
+def ordinalToId (raw : String) : Option String :=
+  let cleaned := collapseSpaces (normalizeLower (trimStr raw))
+  match smallOrdinalMap.get? cleaned with
+  | some v => some v
+  | none =>
+    match parseCompoundTen cleaned with
+    | some v => some v
+    | none => if isAllDigits cleaned then some cleaned else none
+
+private def mapRank : String → NormRank
+  | "constitucion" => .constitucion
+  | "ley_organica" => .leyOrganica
+  | "ley" => .ley
+  | "real_decreto_ley" => .realDecretoLey
+  | "real_decreto_legislativo" => .realDecretoLegislativo
+  | "real_decreto" => .realDecreto
+  | "orden" => .orden
+  | "resolucion" => .resolucion
+  | other => .other other
+
+private def mapStatus : String → Status
+  | "in_force" => .inForce
+  | "repealed" => .repealed
+  | "expired" => .expired
+  | other => .unknown other
+
+private def unquoteYamlScalar (raw : String) : String :=
+  let val := trimStr raw
+  if val.startsWith "\"" && val.endsWith "\"" && val.length ≥ 2 then
+    let inner := (val.drop 1 |>.dropEnd 1).toString
+    inner.replace "\\\"" "\"" |>.replace "\\\\" "\\"
+  else if val.startsWith "'" && val.endsWith "'" && val.length ≥ 2 then
+    (val.drop 1 |>.dropEnd 1).toString
+  else
+    val
+
+-- Skip massive JSON blobs in frontmatter before splitting so parsing stays fast.
+private def skipKey (line : String) : Bool :=
+  line.startsWith "eli_metadata:" ||
+  line.startsWith "subject_codes:" ||
+  line.startsWith "alert_codes:" ||
+  line.startsWith "reference_order:"
+
+def parseFrontmatter (lines : Array String) : Except String (Std.HashMap String String × Nat) := do
+  if lines.size == 0 || trimStr lines[0]! != "---" then
+    throw "Missing YAML frontmatter opening delimiter"
+  let mut endIdx : Option Nat := none
+  for i in [1:lines.size] do
+    if trimStr lines[i]! == "---" then
+      endIdx := some i
+      break
+  let some closeIdx := endIdx
+    | throw "Missing YAML frontmatter closing delimiter"
+
+  let mut fm : Std.HashMap String String := Std.HashMap.emptyWithCapacity 32
+  for i in [1:closeIdx] do
+    let line := lines[i]!
+    if !line.startsWith " " && !line.startsWith "-" && !skipKey line then
+      match line.splitOn ":" with
+      | [] => pure ()
+      | [_] => pure ()
+      | key :: rest =>
+        let val := String.intercalate ":" rest
+        fm := fm.insert (trimStr key) (unquoteYamlScalar val)
+  return (fm, closeIdx + 1)
+
+private def isBoeIdToken (tok : String) : Bool :=
+  match tok.splitOn "-" with
+  | [p0, p1, p2, p3] =>
+    p0 == "BOE" && p1.length == 1 && isAllDigits p2 && isAllDigits p3
+  | _ => false
+
+private def extractBoeId (entry : String) : Option String :=
+  let tokens := entry.splitOn " "
+  tokens.findSome? fun raw =>
+    let tok := stripEdgePunct raw
+    if isBoeIdToken tok then some tok else none
+
+def parseFrontmatterRefs (rawPrev : String) : List CrossReference :=
+  if rawPrev.isEmpty then []
+  else
+    (rawPrev.splitOn " | ").filterMap fun entry =>
+      match extractBoeId entry with
+      | none => none
+      | some targetAct =>
+        let kind : RefKind :=
+          if entry.contains "DEROGA" then .repeals
+          else if entry.contains "MODIFICA" then .amends
+          else if entry.contains "CONFORMIDAD" then .inAccordanceWith
+          else .cites
+        let snippet := if entry.length > 140 then (entry.take 140).toString else entry
+        some {
+          sourceArticle := "frontmatter"
+          targetAct := targetAct
+          targetArticle := none
+          kind := kind
+          rawText := snippet
+        }
+
+-- Strip text inside Spanish guillemets «...» across single or multiple lines.
+def stripGuillemetState (inQuote : Bool) (line : String) : String × Bool :=
+  if !inQuote && !line.contains '«' && !line.contains '»' then
+    (line, false)
+  else
+    let rec go (q : Bool) (acc : List Char) : List Char → String × Bool
+      | [] => (String.ofList acc.reverse, q)
+      | c :: cs =>
+        if c == '«' then go true acc cs
+        else if c == '»' then go false acc cs
+        else if q then go true acc cs
+        else go false (c :: acc) cs
+    go inQuote [] line.toList
+
+private def stripRepealChars (s : String) : String :=
+  let isMark (c : Char) : Bool :=
+    c == '*' || c == '(' || c == ')' || c == '.' || c == ' ' || c == '\t'
+  normalizeLower (String.ofList (s.toList.filter (!isMark ·)))
+
+def detectProvisionStatus (sliceLines : Array String) : Status :=
+  let mainLines := sliceLines.filter fun l =>
+    let t := trimStr l
+    !t.isEmpty && !t.startsWith ">"
+  if mainLines.isEmpty then
+    .inForce
+  else
+    let allRepealed := mainLines.all fun l =>
+      let clean := stripRepealChars l
+      clean == "derogada" || clean == "derogado" || clean == "sincontenido"
+    if allRepealed then .repealed else .inForce
+
+private def dispPrefix? : String → Option (ProvisionKind × String)
+  | "adicional" => some (.disposicionAdicional, "da")
+  | "transitoria" => some (.disposicionTransitoria, "dt")
+  | "derogatoria" => some (.disposicionDerogatoria, "dd")
+  | "final" => some (.disposicionFinal, "df")
+  | _ => none
+
+-- Parse `###### Artículo ...`, `###### Artículos N a M.`, or `###### Disposición ...`.
+private def parseHeading (line : String) (lineNo : Nat) : List Article :=
+  match line.dropPrefix? "###### " with
+  | none => []
+  | some restSlice =>
+    let heading := trimStr restSlice.toString
+    if heading.startsWith "«" then
+      []
+    else
+      let norm := normalizeLower heading
+      let words := (norm.splitOn " ").filter (!·.isEmpty)
+      match words with
+      | "articulo" :: w1 :: rest =>
+        let t1 := stripEdgePunct w1
+        if t1 == "unico" then
+          [{ id := "art-unico", kind := .articulo, number := "unico", heading := heading, status := .inForce, line := lineNo }]
+        else
+          match takeLeadingDigits t1 with
+          | none => []
+          | some d =>
+            let num :=
+              match rest with
+              | w2 :: _ =>
+                let t2 := stripEdgePunct w2
+                if latinSuffixes.contains t2 then s!"{d}-{t2}" else d
+              | [] => d
+            [{ id := s!"art-{num}", kind := .articulo, number := num, heading := heading, status := .inForce, line := lineNo }]
+      | "articulos" :: w1 :: rest =>
+        let t1 := stripEdgePunct w1
+        match takeLeadingDigits t1 with
+        | none => []
+        | some d1 =>
+          match rest with
+          | "a" :: w3 :: _ =>
+            match takeLeadingDigits (stripEdgePunct w3) with
+            | some d2 =>
+              let n1 := d1.toNat!
+              let n2 := d2.toNat!
+              if n1 ≤ n2 && n2 - n1 ≤ 50 then
+                (List.range (n2 - n1 + 1)).map fun offset =>
+                  let num := toString (n1 + offset)
+                  { id := s!"art-{num}", kind := .articulo, number := num, heading := heading, status := .inForce, line := lineNo }
+              else
+                [{ id := s!"art-{d1}", kind := .articulo, number := d1, heading := heading, status := .inForce, line := lineNo }]
+            | none =>
+              [{ id := s!"art-{d1}", kind := .articulo, number := d1, heading := heading, status := .inForce, line := lineNo }]
+          | _ =>
+            [{ id := s!"art-{d1}", kind := .articulo, number := d1, heading := heading, status := .inForce, line := lineNo }]
+      | "disposicion" :: kindTok :: ordToks =>
+        match dispPrefix? (stripEdgePunct kindTok) with
+        | none => []
+        | some (kind, pfx) =>
+          let afterDisp :=
+            match (norm.splitOn "disposicion ").drop 1 with
+            | seg :: _ => seg
+            | [] => ""
+          let firstSentence := (afterDisp.splitOn ".").headD ""
+          let ordRaw :=
+            match (firstSentence.splitOn " ").filter (!·.isEmpty) with
+            | _ :: rest => String.intercalate " " rest
+            | [] => ""
+          let ordId :=
+            match ordinalToId ordRaw with
+            | some id => id
+            | none =>
+              match ordToks with
+              | o1 :: _ => (ordinalToId (stripEdgePunct o1)).getD "unknown"
+              | [] => "unknown"
+          [{ id := s!"{pfx}-{ordId}", kind := kind, number := ordId, heading := heading, status := .inForce, line := lineNo }]
+      | _ => []
+
+private def hasSelfCue (windowNorm : String) : Bool :=
+  windowNorm.contains "de esta ley" ||
+  windowNorm.contains "de la presente ley" ||
+  windowNorm.contains "de este real decreto" ||
+  windowNorm.contains "de la presente norma"
+
+private def hasExternalCue (windowNorm : String) : Bool :=
+  windowNorm.contains "de la ley" ||
+  windowNorm.contains "del real decreto" ||
+  windowNorm.contains "de la constitucion" ||
+  windowNorm.contains "constitucion espanola" ||
+  windowNorm.contains "estatuto de autonomia" ||
+  windowNorm.contains "ley organica" ||
+  windowNorm.contains "decreto legislativo" ||
+  windowNorm.contains "decreto-ley" ||
+  windowNorm.contains "ley general" ||
+  windowNorm.contains "del texto refundido" ||
+  windowNorm.contains "del codigo" ||
+  windowNorm.contains "del estatuto" ||
+  windowNorm.contains "del reglamento" ||
+  windowNorm.contains "de la orden" ||
+  windowNorm.contains "de la directiva" ||
+  windowNorm.contains "de la resolucion" ||
+  windowNorm.contains "de la misma" ||
+  windowNorm.contains "del citado" ||
+  windowNorm.contains "de la citada" ||
+  windowNorm.contains "citado articulo" ||
+  windowNorm.contains "citada disposicion" ||
+  windowNorm.contains "de los citados"
+
+-- Detect provisions that amend an external statute so their target-article refs are skipped.
+private def isAmendingProvision (heading : String) (sliceLines : Array String) : Bool :=
+  let hNorm := normalizeLower heading
+  if hNorm.contains "modificacion de" || hNorm.contains "modificacion del" ||
+     hNorm.contains "modificacion a la" || hNorm.contains "nueva redaccion" then
+    true
+  else
+    let firstMain := sliceLines.findSome? fun l =>
+      let t := trimStr l
+      if t.isEmpty || t.startsWith ">" then none else some (normalizeLower t)
+    match firstMain with
+    | none => false
+    | some bodyNorm =>
+      (bodyNorm.contains "se modifica" || bodyNorm.contains "queda redactad" ||
+       bodyNorm.contains "se da nueva redaccion") &&
+      (bodyNorm.contains "ley" || bodyNorm.contains "real decreto" ||
+       bodyNorm.contains "texto refundido" || bodyNorm.contains "decreto" ||
+       bodyNorm.contains "estatuto" || bodyNorm.contains "codigo")
+
+-- Build a normalized window around token index `idx` within the current clause.
+private def clauseWindow (tokens : Array String) (idx : Nat) : String :=
+  let start := if idx ≥ 3 then idx - 3 else 0
+  let stop := min tokens.size (idx + 14)
+  let slice := (tokens.extract start stop).toList.map (normalizeLower ·)
+  String.intercalate " " slice
+
+-- Extract internal `artículo` and `disposición` citations from one provision body.
+private def extractInternalRefs
+    (actId : String)
+    (sourceArticle : String)
+    (kind : ProvisionKind)
+    (heading : String)
+    (sliceLines : Array String) : List CrossReference := Id.run do
+  let skipUnlessSelf := kind == .disposicionDerogatoria || isAmendingProvision heading sliceLines
+  let mut out : List CrossReference := []
+  let mut inQuote := false
+
+  for line in sliceLines do
+    let t := trimStr line
+    if t.isEmpty || t.startsWith ">" then
+      continue
+    let (cleanLine, nextQuote) := stripGuillemetState inQuote t
+    inQuote := nextQuote
+    let cleanTrimmed := trimStr cleanLine
+    if cleanTrimmed.isEmpty then
+      continue
+    if skipUnlessSelf && !hasSelfCue (normalizeLower cleanTrimmed) then
+      continue
+
+    for clause in cleanTrimmed.splitOn ";" do
+      let tokens := ((clause.splitOn " ").filter (!·.isEmpty)).toArray
+      for i in [0:tokens.size] do
+        let tok := stripEdgePunct (normalizeLower tokens[i]!)
+        if tok == "articulo" || tok == "articulos" then
+          if i + 1 < tokens.size then
+            let nextTok := stripEdgePunct (normalizeLower tokens[i + 1]!)
+            match takeLeadingDigits nextTok with
+            | none => pure ()
+            | some d =>
+              let num :=
+                if i + 2 < tokens.size then
+                  let s2 := stripEdgePunct (normalizeLower tokens[i + 2]!)
+                  if latinSuffixes.contains s2 then s!"{d}-{s2}" else d
+                else d
+              let win := clauseWindow tokens i
+              if hasSelfCue win || !hasExternalCue win then
+                let rawSnippet := s!"{tokens[i]!} {tokens[i + 1]!}"
+                out := {
+                  sourceArticle := sourceArticle
+                  targetAct := actId
+                  targetArticle := some s!"art-{num}"
+                  kind := .cites
+                  rawText := rawSnippet
+                } :: out
+        else if tok == "disposicion" then
+          if i + 2 < tokens.size then
+            let kindTok := stripEdgePunct (normalizeLower tokens[i + 1]!)
+            match dispPrefix? kindTok with
+            | none => pure ()
+            | some (_, pfx) =>
+              let w2 := stripEdgePunct (normalizeLower tokens[i + 2]!)
+              let (ordCandidate, rawTail) :=
+                if i + 3 < tokens.size then
+                  let w3 := stripEdgePunct (normalizeLower tokens[i + 3]!)
+                  if unitOrdinalNames.contains w3 then (s!"{w2} {w3}", s!"{tokens[i + 2]!} {tokens[i + 3]!}")
+                  else (w2, tokens[i + 2]!)
+                else (w2, tokens[i + 2]!)
+              match ordinalToId ordCandidate with
+              | none => pure ()
+              | some ordId =>
+                let win := clauseWindow tokens i
+                if hasSelfCue win || !hasExternalCue win then
+                  out := {
+                    sourceArticle := sourceArticle
+                    targetAct := actId
+                    targetArticle := some s!"{pfx}-{ordId}"
+                    kind := .cites
+                    rawText := s!"{tokens[i]!} {tokens[i + 1]!} {rawTail}"
+                  } :: out
+
+  return out.reverse
+
+private def deduplicateRefs (refs : List CrossReference) : List CrossReference :=
+  let initSet : Std.HashSet String := Std.HashSet.emptyWithCapacity refs.length
+  let (_, rev) := refs.foldl
+    (init := (initSet, ([] : List CrossReference)))
+    fun (seen, acc) r =>
+      let key := s!"{r.sourceArticle}|{r.targetAct}|{r.targetArticle.getD ""}|{r.kind}"
+      if seen.contains key then (seen, acc) else (seen.insert key, r :: acc)
+  rev.reverse
+
+def parseMarkdown (fallbackId : String) (content : String) : Except String Act := do
+  let lines := (content.splitOn "\n").toArray
+  let (fm, bodyStart) ← parseFrontmatter lines
+  let actId := fm.getD "identifier" fallbackId
+
+  let mut headings : Array (Nat × List Article) := #[]
+  let mut inQuote := false
+  for idx in [bodyStart:lines.size] do
+    let line := lines[idx]!
+    let wasInQuote := inQuote
+    let (_, nextQuote) := stripGuillemetState inQuote line
+    inQuote := nextQuote
+    if !wasInQuote then
+      let parsed := parseHeading line (idx + 1)
+      if !parsed.isEmpty then
+        headings := headings.push (idx, parsed)
+
+  let mut articles : List Article := []
+  let mut refs : List CrossReference := parseFrontmatterRefs (fm.getD "references_previous" "")
+
+  for hIdx in [0:headings.size] do
+    let (startIdx, arts) := headings[hIdx]!
+    let endIdx := if hIdx + 1 < headings.size then headings[hIdx + 1]!.1 else lines.size
+    let sliceLines := lines.extract (startIdx + 1) endIdx
+    let status := detectProvisionStatus sliceLines
+    for art in arts do
+      let updatedArt := { art with status := status }
+      articles := updatedArt :: articles
+      let internalRefs := extractInternalRefs actId updatedArt.id updatedArt.kind updatedArt.heading sliceLines
+      refs := refs ++ internalRefs
+
+  let repealDate :=
+    match fm.get? "repeal_date" with
+    | some d => if trimStr d |>.isEmpty then none else some (trimStr d)
+    | none => none
+
+  return {
+    identifier := actId
+    title := fm.getD "title" ""
+    scope := fm.getD "scope" ""
+    rank := mapRank (fm.getD "rank" "")
+    status := mapStatus (fm.getD "status" "")
+    publicationDate := fm.getD "publication_date" ""
+    lastUpdated := fm.getD "last_updated" ""
+    repealDate := repealDate
+    articles := articles.reverse
+    references := deduplicateRefs refs
+  }
+
+def loadActFile (path : System.FilePath) : IO (Except String Act) := do
+  let content ← IO.FS.readFile path
+  let fallbackId := path.fileStem.getD path.toString
+  return parseMarkdown fallbackId content
+
+private def hexDigit (n : Nat) : Char :=
+  if n < 10 then Char.ofNat ('0'.toNat + n) else Char.ofNat ('a'.toNat + n - 10)
+
+private def hexPrefixes : List String :=
+  (List.range 256).map fun i =>
+    String.ofList [hexDigit (i / 16), hexDigit (i % 16)]
+
+private def findInScope (scopeDir : System.FilePath) (boeId : String) : IO (Option System.FilePath) := do
+  if !(← scopeDir.pathExists) then
+    return none
+  for pfx in hexPrefixes do
+    let candidate := scopeDir / pfx / s!"{boeId}.md"
+    if ← candidate.pathExists then
+      return some candidate
+  return none
+
+-- Resolve either a direct .md path or a BOE identifier inside es/ and es-*/.
+def resolveBoeFile (repoRoot : System.FilePath) (arg : String) : IO (Option System.FilePath) := do
+  let direct : System.FilePath := arg
+  if ← direct.pathExists then
+    if !(← direct.isDir) then
+      return some direct
+  let rel := repoRoot / arg
+  if ← rel.pathExists then
+    if !(← rel.isDir) then
+      return some rel
+
+  let boeId := if arg.endsWith ".md" then (arg.dropEnd 3).toString else arg
+  if let some found ← findInScope (repoRoot / "es") boeId then
+    return some found
+
+  for entry in ← repoRoot.readDir do
+    if entry.fileName.startsWith "es-" then
+      if let some found ← findInScope entry.path boeId then
+        return some found
+  return none
+
+private def loadSlice (files : Array System.FilePath) : IO (Array Act × Array (System.FilePath × String)) := do
+  let mut acts : Array Act := #[]
+  let mut parseErrors : Array (System.FilePath × String) := #[]
+  for p in files do
+    match ← loadActFile p with
+    | .ok act => acts := acts.push act
+    | .error err => parseErrors := parseErrors.push (p, err)
+  return (acts, parseErrors)
+
+-- Parse files concurrently across dedicated worker tasks when the batch is large enough.
+def loadFilesParallel (files : Array System.FilePath) (workers : Nat := 8) : IO (Array Act × Array (System.FilePath × String)) := do
+  if files.size < 32 || workers ≤ 1 then
+    return ← loadSlice files
+  let chunkSize := (files.size + workers - 1) / workers
+  let mut tasks : Array (Task (Except IO.Error (Array Act × Array (System.FilePath × String)))) := #[]
+  let mut start := 0
+  while start < files.size do
+    let stop := min files.size (start + chunkSize)
+    let slice := files.extract start stop
+    let task ← IO.asTask (loadSlice slice) (prio := .dedicated)
+    tasks := tasks.push task
+    start := stop
+
+  let mut allActs : Array Act := #[]
+  let mut allErrs : Array (System.FilePath × String) := #[]
+  for task in tasks do
+    match ← IO.wait task with
+    | .ok (acts, errs) =>
+      allActs := allActs ++ acts
+      allErrs := allErrs ++ errs
+    | .error ioErr =>
+      allErrs := allErrs.push (⟨"<worker>"⟩, toString ioErr)
+  return (allActs, allErrs)
+
+def loadDirectory (dir : System.FilePath) : IO (Array Act × Array (System.FilePath × String)) := do
+  let files ← dir.walkDir
+  let mdFiles := files.filter fun p => p.extension == some "md"
+  loadFilesParallel mdFiles
+
+-- Collect all statute files from es/ and all es-*/ autonomous community directories.
+def loadAllRepo (repoRoot : System.FilePath) : IO (Array Act × Array (System.FilePath × String)) := do
+  let mut mdFiles : Array System.FilePath := #[]
+  let esDir := repoRoot / "es"
+  if ← esDir.pathExists then
+    let files ← esDir.walkDir
+    mdFiles := mdFiles ++ files.filter fun p => p.extension == some "md"
+  for entry in ← repoRoot.readDir do
+    if entry.fileName.startsWith "es-" then
+      if ← entry.path.isDir then
+        let files ← entry.path.walkDir
+        mdFiles := mdFiles ++ files.filter fun p => p.extension == some "md"
+  loadFilesParallel mdFiles
+
+end LegalizeEs.Parser
